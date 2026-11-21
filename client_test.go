@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"strconv"
 	"testing"
 
@@ -69,12 +68,12 @@ func TestClientCall(t *testing.T) {
 	c := NewClient(s.Sender())
 
 	var got addResult
-	_, err := c.Call(context.Background(), "add", addParams{A: 2, B: 3}, &got)
+	err := c.Call(context.Background(), "add", addParams{A: 2, B: 3}, &got)
 	require.NoError(t, err)
 	require.Equal(t, addResult{Sum: 5}, got)
 
 	// A nil result target skips decoding.
-	_, err = c.Call(context.Background(), "add", addParams{A: 1, B: 1}, nil)
+	err = c.Call(context.Background(), "add", addParams{A: 1, B: 1}, nil)
 	require.NoError(t, err)
 }
 
@@ -82,7 +81,7 @@ func TestClientCallServerError(t *testing.T) {
 	s := newTestServer(t)
 	c := NewClient(s.Sender())
 
-	_, err := c.Call(context.Background(), "fail", struct{}{}, nil)
+	err := c.Call(context.Background(), "fail", struct{}{}, nil)
 	require.Error(t, err)
 
 	rpcErr, ok := FromError(err)
@@ -103,38 +102,11 @@ func TestClientCallGeneratesUniqueIDs(t *testing.T) {
 		return s.Serve(ctx, req), nil
 	}))
 
-	_, err := c.Call(context.Background(), "add", addParams{}, nil)
+	err := c.Call(context.Background(), "add", addParams{}, nil)
 	require.NoError(t, err)
-	_, err = c.Call(context.Background(), "add", addParams{}, nil)
+	err = c.Call(context.Background(), "add", addParams{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"1", "2"}, ids)
-}
-
-func TestClientCallReturnsID(t *testing.T) {
-	s := newTestServer(t)
-	c := NewClient(s.Sender())
-
-	id, err := c.Call(context.Background(), "add", addParams{}, nil)
-	require.NoError(t, err)
-	require.Equal(t, IntID(1), id)
-
-	// Server errors still report the id that was sent.
-	id, err = c.Call(context.Background(), "fail", struct{}{}, nil)
-	require.Error(t, err)
-	require.Equal(t, IntID(2), id)
-
-	// Transport errors too.
-	boom := errors.New("boom")
-	id, err = NewClient(SenderFunc(func(context.Context, Request) (Response, error) {
-		return Response{}, boom
-	})).Call(context.Background(), "add", nil, nil)
-	require.ErrorIs(t, err, boom)
-	require.Equal(t, IntID(1), id)
-
-	// Nothing was sent, so no id.
-	id, err = c.Call(context.Background(), "add", 5, nil)
-	require.Error(t, err)
-	require.True(t, id.IsZero())
 }
 
 func TestClientSetIDGenerator(t *testing.T) {
@@ -150,12 +122,8 @@ func TestClientSetIDGenerator(t *testing.T) {
 		return StringID("req-" + strconv.Itoa(n))
 	})
 
-	id, err := c.Call(context.Background(), "add", addParams{}, nil)
-	require.NoError(t, err)
-	require.Equal(t, StringID("req-1"), id)
-	id, err = c.Call(context.Background(), "add", addParams{}, nil)
-	require.NoError(t, err)
-	require.Equal(t, StringID("req-2"), id)
+	require.NoError(t, c.Call(context.Background(), "add", addParams{}, nil))
+	require.NoError(t, c.Call(context.Background(), "add", addParams{}, nil))
 	require.Equal(t, []ID{StringID("req-1"), StringID("req-2")}, sent)
 
 	// Notify sends no id, so it leaves the generator alone.
@@ -164,12 +132,16 @@ func TestClientSetIDGenerator(t *testing.T) {
 }
 
 func TestClientSetIDGeneratorNilRestoresCounter(t *testing.T) {
-	c := NewClient(newTestServer(t).Sender())
+	s := newTestServer(t)
+	var sent ID
+	c := NewClient(SenderFunc(func(ctx context.Context, req Request) (Response, error) {
+		sent = req.ID()
+		return s.Serve(ctx, req), nil
+	}))
 	c.SetIDGenerator(func() ID { return StringID("x") })
 	c.SetIDGenerator(nil)
-	id, err := c.Call(context.Background(), "add", addParams{}, nil)
-	require.NoError(t, err)
-	require.Equal(t, IntID(1), id)
+	require.NoError(t, c.Call(context.Background(), "add", addParams{}, nil))
+	require.Equal(t, IntID(1), sent)
 }
 
 func TestClientSetIDGeneratorRejectsInvalidIDs(t *testing.T) {
@@ -194,24 +166,27 @@ func TestClientSetIDGeneratorRejectsInvalidIDs(t *testing.T) {
 				return Response{}, nil
 			}))
 			c.SetIDGenerator(func() ID { return tc.id })
-			id, err := c.Call(context.Background(), "add", nil, nil)
+			err := c.Call(context.Background(), "add", nil, nil)
 			require.ErrorContains(t, err, tc.want)
-			require.True(t, id.IsZero())
 			require.False(t, sent)
 		})
 	}
 
 	// Negative integers are fine.
-	c := NewClient(newTestServer(t).Sender())
+	s := newTestServer(t)
+	var sent ID
+	c := NewClient(SenderFunc(func(ctx context.Context, req Request) (Response, error) {
+		sent = req.ID()
+		return s.Serve(ctx, req), nil
+	}))
 	c.SetIDGenerator(func() ID { return IntID(-7) })
-	id, err := c.Call(context.Background(), "add", addParams{}, nil)
-	require.NoError(t, err)
-	require.Equal(t, IntID(-7), id)
+	require.NoError(t, c.Call(context.Background(), "add", addParams{}, nil))
+	require.Equal(t, IntID(-7), sent)
 }
 
 func TestClientSetIDGeneratorAfterUsePanics(t *testing.T) {
 	c := NewClient(newTestServer(t).Sender())
-	_, err := c.Call(context.Background(), "add", addParams{}, nil)
+	err := c.Call(context.Background(), "add", addParams{}, nil)
 	require.NoError(t, err)
 	require.Panics(t, func() { c.SetIDGenerator(func() ID { return IntID(1) }) })
 }
@@ -234,7 +209,7 @@ func TestClientCallRejectsNoResponse(t *testing.T) {
 	c := NewClient(SenderFunc(func(context.Context, Request) (Response, error) {
 		return Response{}, nil
 	}))
-	_, err := c.Call(context.Background(), "add", nil, nil)
+	err := c.Call(context.Background(), "add", nil, nil)
 	require.ErrorIs(t, err, ErrInvalidResponse)
 	require.ErrorContains(t, err, `no response for call "add"`)
 }
@@ -249,7 +224,7 @@ func TestClientCallChecksResponseID(t *testing.T) {
 
 	t.Run("a mismatched success is rejected undecoded", func(t *testing.T) {
 		got := addResult{Sum: -1}
-		_, err := respond(NewSuccessResponse(jsontext.Value(`{"sum":5}`), IntID(99))).
+		err := respond(NewSuccessResponse(jsontext.Value(`{"sum":5}`), IntID(99))).
 			Call(context.Background(), "add", nil, &got)
 		require.ErrorIs(t, err, ErrInvalidResponse)
 		require.ErrorContains(t, err, "id 99 does not match request id 1")
@@ -257,7 +232,7 @@ func TestClientCallChecksResponseID(t *testing.T) {
 	})
 
 	t.Run("a mismatched error is not reported as the server's", func(t *testing.T) {
-		_, err := respond(NewErrorResponse(NewError(CodeInternalError, "theirs"), StringID("1"))).
+		err := respond(NewErrorResponse(NewError(CodeInternalError, "theirs"), StringID("1"))).
 			Call(context.Background(), "add", nil, nil)
 		require.ErrorIs(t, err, ErrInvalidResponse)
 		require.ErrorContains(t, err, `id "1" does not match request id 1`)
@@ -266,7 +241,7 @@ func TestClientCallChecksResponseID(t *testing.T) {
 	})
 
 	t.Run("a null id is accepted on an error", func(t *testing.T) {
-		_, err := respond(NewErrorResponse(NewError(CodeParseError, "bad"), ID{})).
+		err := respond(NewErrorResponse(NewError(CodeParseError, "bad"), ID{})).
 			Call(context.Background(), "add", nil, nil)
 		e, ok := FromError(err)
 		require.True(t, ok)
@@ -274,7 +249,7 @@ func TestClientCallChecksResponseID(t *testing.T) {
 	})
 
 	t.Run("but not on a success", func(t *testing.T) {
-		_, err := respond(NewSuccessResponse(jsontext.Value(`1`), ID{})).
+		err := respond(NewSuccessResponse(jsontext.Value(`1`), ID{})).
 			Call(context.Background(), "add", nil, nil)
 		require.ErrorIs(t, err, ErrInvalidResponse)
 		require.ErrorContains(t, err, "id null does not match")
@@ -313,7 +288,7 @@ func TestClientSetOptions(t *testing.T) {
 	t.Run("a client without the options cannot reach the server", func(t *testing.T) {
 		c := NewClient(newServer().Sender())
 		var got tempResult
-		_, err := c.Call(context.Background(), "echo", tempParams{T: 21.5}, &got)
+		err := c.Call(context.Background(), "echo", tempParams{T: 21.5}, &got)
 		// The client marshals a bare number; the server's unmarshaler wants a string.
 		e, ok := FromError(err)
 		require.True(t, ok)
@@ -325,7 +300,7 @@ func TestClientSetOptions(t *testing.T) {
 		c.SetOptions(tempOptions)
 
 		var got tempResult
-		_, err := c.Call(context.Background(), "echo", tempParams{T: 21.5}, &got)
+		err := c.Call(context.Background(), "echo", tempParams{T: 21.5}, &got)
 		require.NoError(t, err)
 		require.Equal(t, temperature(21.5), got.T)
 	})
@@ -355,7 +330,7 @@ func TestClientSetOptionsPanicsAfterUse(t *testing.T) {
 
 	t.Run("after Call", func(t *testing.T) {
 		c := newIdleClient()
-		_, err := c.Call(context.Background(), "echo", tempParams{}, nil)
+		err := c.Call(context.Background(), "echo", tempParams{}, nil)
 		require.NoError(t, err)
 		require.Panics(t, func() { c.SetOptions(tempOptions) })
 	})
@@ -380,9 +355,7 @@ func TestClientRefusesEmptyMethod(t *testing.T) {
 		sent = true
 		return Response{}, nil
 	}))
-	id, err := c.Call(context.Background(), "", nil, nil)
-	require.Error(t, err)
-	require.True(t, id.IsZero())
+	require.Error(t, c.Call(context.Background(), "", nil, nil))
 	require.Error(t, c.Notify(context.Background(), "", nil))
 	require.False(t, sent)
 }

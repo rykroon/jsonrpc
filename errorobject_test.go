@@ -23,7 +23,7 @@ func TestErrIsMatchesCode(t *testing.T) {
 	s.Register("find", func(context.Context, struct{}) (any, error) {
 		return nil, errNotFound
 	})
-	_, err := NewClient(s.Sender()).Call(context.Background(), "find", struct{}{}, nil)
+	err := NewClient(s.Sender()).Call(context.Background(), "find", struct{}{}, nil)
 	require.ErrorIs(t, err, errNotFound)
 }
 
@@ -72,9 +72,17 @@ func TestErrorWithData(t *testing.T) {
 	// The receiver is never modified, so shared errors are safe.
 	require.Empty(t, base.Data())
 
-	_, err = e.WithData(make(chan int))
+	// A failed marshal returns the receiver unchanged alongside the error.
+	got, err := e.WithData(make(chan int))
 	require.Error(t, err)
 	require.JSONEq(t, `{"x":1}`, string(e.Data()))
+	require.JSONEq(t, `{"x":1}`, string(got.Data()))
+
+	got, err = base.WithData(make(chan int))
+	require.Error(t, err)
+	require.Equal(t, base.Code(), got.Code())
+	require.Equal(t, base.Message(), got.Message())
+	require.Nil(t, got.Data())
 }
 
 func TestErrorWithDataOptions(t *testing.T) {
@@ -154,7 +162,7 @@ func TestErrorDataDoesNotAlias(t *testing.T) {
 func TestErrorsMatchByCode(t *testing.T) {
 	s := NewServer()
 	c := NewClient(s.Sender())
-	_, err := c.Call(context.Background(), "missing", nil, nil)
+	err := c.Call(context.Background(), "missing", nil, nil)
 	e, ok := FromError(err)
 	require.True(t, ok)
 	require.Equal(t, CodeMethodNotFound, e.Code())

@@ -1077,3 +1077,49 @@ func TestServeRejectsInvalidResult(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, CodeInternalError, e.Code())
 }
+
+// rangeParams rejects a negative n from its own unmarshaler with an Error.
+type rangeParams struct{ N int }
+
+func (p *rangeParams) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	var raw struct {
+		N int `json:"n"`
+	}
+	if err := json.UnmarshalDecode(d, &raw); err != nil {
+		return err
+	}
+	switch {
+	case raw.N < 0:
+		return withData(NewError(-32001, "n out of range"), map[string]int{"n": raw.N}).Err()
+	case raw.N == 0:
+		return NewError(CodeInvalidParams, "n must not be zero").Err()
+	}
+	p.N = raw.N
+	return nil
+}
+
+func TestTypedParamsUnmarshalerError(t *testing.T) {
+	s := NewServer()
+	s.Register("check", func(_ context.Context, p rangeParams) (int, error) { return p.N, nil })
+
+	t.Run("an Error with its own code is sent as-is", func(t *testing.T) {
+		out, err := s.ServeMessage(context.Background(), []byte(`{"jsonrpc":"2.0","method":"check","params":{"n":-1},"id":1}`))
+		require.NoError(t, err)
+		resp := decodeResponse(t, out)
+		require.True(t, resp.isError())
+		require.Equal(t, -32001, resp.error.Code())
+		require.Equal(t, "n out of range", resp.error.Message())
+		require.JSONEq(t, `{"n":-1}`, string(resp.error.Data()))
+	})
+
+	t.Run("an Invalid params Error keeps its message", func(t *testing.T) {
+		code, message, _ := decodeError(t, s, `{"jsonrpc":"2.0","method":"check","params":{"n":0},"id":1}`)
+		require.Equal(t, CodeInvalidParams, code)
+		require.Equal(t, "n must not be zero", message)
+	})
+
+	t.Run("other decode errors are still Invalid params", func(t *testing.T) {
+		code, _, _ := decodeError(t, s, `{"jsonrpc":"2.0","method":"check","params":{"n":"x"},"id":1}`)
+		require.Equal(t, CodeInvalidParams, code)
+	})
+}

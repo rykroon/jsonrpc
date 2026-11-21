@@ -35,7 +35,7 @@ func main() {
     c := jsonrpc.NewClient(s.Sender())
 
     var sum int
-    if _, err := c.Call(context.Background(), "add", AddParams{A: 2, B: 3}, &sum); err != nil {
+    if err := c.Call(context.Background(), "add", AddParams{A: 2, B: 3}, &sum); err != nil {
         panic(err)
     }
     fmt.Println(sum) // 5
@@ -127,6 +127,7 @@ yourself; anything else leaves that to the `ErrorHandler`:
 func getUser(ctx context.Context, p GetUserParams) (User, error) {
     u, ok := users[p.ID]
     if !ok {
+        // On a marshal failure WithData returns the error without data.
         e, _ := jsonrpc.NewError(-32004, "user not found").WithData(p.ID)
         return User{}, e.Err()
     }
@@ -151,7 +152,7 @@ The spec's predefined error codes are the constants `CodeParseError`,
 `FromError` and `Code`:
 
 ```go
-_, err := c.Call(ctx, "add", params, &sum)
+err := c.Call(ctx, "add", params, &sum)
 if e, ok := jsonrpc.FromError(err); ok && e.Code() == jsonrpc.CodeMethodNotFound {
     // the server has no such method
 }
@@ -172,9 +173,9 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
 - `Client.Call` / `Client.Notify` — one-line method calls with params
   marshaling, id generation, and result decoding; a server error comes back
   as an `error` that `FromError` turns into an `Error`, and a reply that is
-  valid JSON but not a valid response wraps `ErrInvalidResponse`. `Call`
-  returns the id it sent, and `Client.SetIDGenerator`
-  replaces the default counter with your own id scheme. `Client.Send` is the
+  valid JSON but not a valid response wraps `ErrInvalidResponse`.
+  `Client.SetIDGenerator` replaces the default counter with your own id
+  scheme. `Client.Send` is the
   low-level escape hatch, round-tripping a `Request` through a `Sender`
   (in-process, HTTP, WebSocket, etc.).
 - `Server.SetErrorHandler` — one place to decide what every failure looks

@@ -4,6 +4,29 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the major
 version is 0, minor releases may carry breaking changes.
 
+## [v0.7.0] — 2026-11-21
+
+### Migrating from v0.6.0
+
+| v0.6.0 | v0.7.0 |
+| --- | --- |
+| `id, err := c.Call(...)`, `_, err := c.Call(...)` | `err := c.Call(...)`; to know the id, supply it with `SetIDGenerator`, or build the `Request` and use `Send` |
+
+### Changed
+
+- **`Client.Call` returns only `error`.** Most callers discarded the id, and
+  Call already checks the response id itself.
+- **`Error.WithData` returns the receiver on failure.** If the data cannot be
+  marshaled, the returned `Error` is the original one, not a zero `Error`, so
+  `e, _ := NewError(code, msg).WithData(v)` safely falls back to the error
+  without data.
+- **Typed handlers pass through an `Error` raised while decoding params.** An
+  `Error` returned (through `Err`) by P's unmarshaler is sent as-is, with its
+  own code, message, and data, instead of being flattened into an Invalid
+  params message. Other decode failures are still Invalid params.
+- `Error` and its `Err` now document that `errors.Is` matches by code alone,
+  so unrelated errors sharing a code match each other.
+
 ## [v0.6.0] — 2026-11-11
 
 A breaking release. Request ids and params get their own types, `ID` and
@@ -276,6 +299,7 @@ Removed, with no replacement needed:
 
 Earlier releases predate this changelog; see the git history.
 
+[v0.7.0]: https://github.com/rykroon/jsonrpc/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/rykroon/jsonrpc/compare/v0.5.0...v0.6.0
 [v0.5.0]: https://github.com/rykroon/jsonrpc/compare/v0.4.0...v0.5.0
 [v0.4.0]: https://github.com/rykroon/jsonrpc/releases/tag/v0.4.0

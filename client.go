@@ -113,42 +113,43 @@ func newID(gen func() ID) (ID, error) {
 }
 
 // Call sends method with params (marshaled by NewParams) and decodes the reply
-// into result, unless result is nil. It returns the id it sent, zero if nothing
-// was sent. A server-reported error is returned as an error carrying the
-// Error; recover it with FromError. A reply that is not a valid response to
-// this call (no response, a different id, or not a response object) wraps
-// ErrInvalidResponse. Other errors are transport failures, malformed JSON, an
-// empty method, or a result that does not decode into result.
-func (c *Client) Call(ctx context.Context, method string, params any, result any) (ID, error) {
+// into result, unless result is nil. A server-reported error is returned as an
+// error carrying the Error; recover it with FromError. A reply that is not a
+// valid response to this call (no response, a different id, or not a response
+// object) wraps ErrInvalidResponse. Other errors are transport failures,
+// malformed JSON, an empty method, or a result that does not decode into
+// result. To know the ids Call sends, supply them with SetIDGenerator, or build
+// the Request yourself and use Send.
+func (c *Client) Call(ctx context.Context, method string, params any, result any) error {
 	opts, gen := c.config()
 	if method == "" {
-		return ID{}, errEmptyMethod
+		return errEmptyMethod
 	}
 	p, err := NewParams(params, opts)
 	if err != nil {
-		return ID{}, err
+		return err
 	}
 	id, err := newID(gen)
 	if err != nil {
-		return ID{}, err
+		return err
 	}
 	resp, err := c.sender.Send(ctx, NewRequest(method, p, id))
 	if err != nil {
-		return id, err
+		return err
 	}
 	if resp.IsZero() {
-		return id, invalidResponse("no response for call %q", method)
+		return invalidResponse("no response for call %q", method)
 	}
 	// Another call's result must not decode as this one's. A null id is
 	// allowed on an error: the server could not read ours.
 	rpcErr, isErr := resp.Error()
 	if resp.ID() != id && !(resp.ID().IsNull() && isErr) {
-		return id, invalidResponse("id %s does not match request id %s for call %q", resp.ID(), id, method)
+		return invalidResponse("id %s does not match request id %s for call %q", resp.ID(), id, method)
 	}
 	if isErr {
-		return id, rpcErr.Err()
+		return rpcErr.Err()
 	}
-	return id, resp.DecodeResult(result, opts)
+	return resp.DecodeResult(result, opts)
 }
 
 // Notify sends a notification: the server dispatches method but produces no

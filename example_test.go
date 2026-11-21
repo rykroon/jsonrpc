@@ -48,7 +48,7 @@ func ExampleClient_Call() {
 	c := jsonrpc.NewClient(s.Sender())
 
 	var greeting string
-	if _, err := c.Call(context.Background(), "greet", greetParams{Name: "world"}, &greeting); err != nil {
+	if err := c.Call(context.Background(), "greet", greetParams{Name: "world"}, &greeting); err != nil {
 		fmt.Println("call failed:", err)
 		return
 	}
@@ -57,8 +57,7 @@ func ExampleClient_Call() {
 }
 
 // ExampleClient_SetIDGenerator replaces the default counter with a custom id
-// scheme. Call returns the id it sent, e.g. to correlate logs or cancel the
-// request later.
+// scheme. The generator is where to record ids, e.g. to correlate logs.
 func ExampleClient_SetIDGenerator() {
 	s := jsonrpc.NewServer()
 	s.Register("greet", greet)
@@ -66,17 +65,20 @@ func ExampleClient_SetIDGenerator() {
 	c := jsonrpc.NewClient(s.Sender())
 	var n atomic.Int64
 	c.SetIDGenerator(func() jsonrpc.ID {
-		return jsonrpc.StringID(fmt.Sprintf("greet-%d", n.Add(1)))
+		id := jsonrpc.StringID(fmt.Sprintf("greet-%d", n.Add(1)))
+		fmt.Println("sending", id)
+		return id
 	})
 
 	var greeting string
-	id, err := c.Call(context.Background(), "greet", greetParams{Name: "world"}, &greeting)
-	if err != nil {
-		fmt.Println("call", id, "failed:", err)
+	if err := c.Call(context.Background(), "greet", greetParams{Name: "world"}, &greeting); err != nil {
+		fmt.Println("call failed:", err)
 		return
 	}
-	fmt.Println(id, greeting)
-	// Output: "greet-1" hello world
+	fmt.Println(greeting)
+	// Output:
+	// sending "greet-1"
+	// hello world
 }
 
 // ExampleClient_Send builds a Request with the constructors and sends it
@@ -206,7 +208,7 @@ func ExampleClient_SetOptions() {
 	c.SetOptions(epochSeconds) // without this the params go out as RFC 3339
 
 	var got stamp
-	if _, err := c.Call(context.Background(), "echo", stamp{At: time.Unix(1257894000, 0)}, &got); err != nil {
+	if err := c.Call(context.Background(), "echo", stamp{At: time.Unix(1257894000, 0)}, &got); err != nil {
 		fmt.Println(err)
 		return
 	}

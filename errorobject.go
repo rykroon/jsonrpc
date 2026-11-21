@@ -30,7 +30,8 @@ const (
 // Response. It does not implement error: Err wraps it as one, and FromError
 // recovers it, as gRPC's status package does. Build one with NewError and
 // WithData, and read it through its accessors. Compare errors by Code, or with
-// errors.Is on their Err; Error is not comparable with ==.
+// errors.Is on their Err, which also matches by code alone; Error is not
+// comparable with ==.
 type Error struct {
 	code    int
 	message string
@@ -53,10 +54,13 @@ func (e Error) Data() jsontext.Value {
 }
 
 // WithData returns a copy of e carrying data, marshaled to JSON under opts.
+// If marshaling fails it returns e unchanged alongside the error, so
+// e, _ = e.WithData(v) safely falls back to e as it was (for a fresh NewError,
+// the code and message without data).
 func (e Error) WithData(data any, opts ...json.Options) (Error, error) {
 	b, err := json.Marshal(data, opts...)
 	if err != nil {
-		return Error{}, err
+		return e, err
 	}
 	e.data = b
 	return e, nil
@@ -98,6 +102,9 @@ func (r *rpcError) Error() string {
 
 // Is reports whether target carries an Error with the same code, so
 // errors.Is(err, errNotFound.Err()) matches whatever the message or data.
+// Matching is by code alone: two unrelated errors that share a code, such as
+// two CodeServerError errors from different subsystems, match each other. Use
+// FromError and compare Message when that matters.
 func (r *rpcError) Is(target error) bool {
 	t, ok := target.(*rpcError)
 	return ok && t.e.code == r.e.code

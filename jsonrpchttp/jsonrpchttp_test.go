@@ -188,7 +188,7 @@ func TestClientCallOverHTTP(t *testing.T) {
 	_, client := newTestHTTP(t)
 
 	var result int
-	_, err := client.Call(context.Background(), "addOne", addOneParams{N: 7}, &result)
+	err := client.Call(context.Background(), "addOne", addOneParams{N: 7}, &result)
 	require.NoError(t, err)
 	assert.Equal(t, 8, result)
 }
@@ -205,10 +205,10 @@ func TestSenderClassifiesBadBodies(t *testing.T) {
 		return jsonrpc.NewClient(&jsonrpchttp.Sender{URL: ts.URL})
 	}
 
-	_, err := serve(`{"jsonrpc":"2.0","id":1}`).Call(context.Background(), "addOne", nil, nil)
+	err := serve(`{"jsonrpc":"2.0","id":1}`).Call(context.Background(), "addOne", nil, nil)
 	require.ErrorIs(t, err, jsonrpc.ErrInvalidResponse)
 
-	_, err = serve(`<html>oops</html>`).Call(context.Background(), "addOne", nil, nil)
+	err = serve(`<html>oops</html>`).Call(context.Background(), "addOne", nil, nil)
 	require.NotErrorIs(t, err, jsonrpc.ErrInvalidResponse)
 	_, isSyntax := errors.AsType[*jsontext.SyntacticError](err)
 	require.True(t, isSyntax, "%v", err)
@@ -222,6 +222,6 @@ func TestSenderNoContentForCallIsInvalidResponse(t *testing.T) {
 	defer ts.Close()
 	client := jsonrpc.NewClient(&jsonrpchttp.Sender{URL: ts.URL})
 
-	_, err := client.Call(context.Background(), "addOne", nil, nil)
+	err := client.Call(context.Background(), "addOne", nil, nil)
 	require.ErrorIs(t, err, jsonrpc.ErrInvalidResponse)
 }
