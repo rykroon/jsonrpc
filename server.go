@@ -214,9 +214,10 @@ func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontex
 		}
 		return marshalResponse(resp)
 	}
-	elems, errResp := s.splitBatch(ctx, data)
-	if !errResp.IsZero() {
-		return marshalResponse(errResp)
+	elems, err := s.splitBatch(data)
+	if err != nil {
+		// A batch-level failure has no request to blame and no id to echo.
+		return marshalResponse(NewErrorResponse(s.handleError(ctx, Request{}, err), ID{}))
 	}
 	responses := make([]Response, 0, len(elems))
 	for _, elem := range elems {
@@ -243,27 +244,24 @@ func (s *Server) decodeAndServe(ctx context.Context, data jsontext.Value) Respon
 }
 
 // splitBatch splits a batch into its encoded elements. A failure of the batch
-// as a whole (malformed JSON, empty, over the limit) comes back as one error
-// Response instead. The split tolerates duplicate names so a duplicate inside
-// an element is that element's error.
-func (s *Server) splitBatch(ctx context.Context, data jsontext.Value) ([]jsontext.Value, Response) {
-	batchError := func(e Error) Response {
-		return NewErrorResponse(s.handleError(ctx, Request{}, e.Err()), ID{})
-	}
+// as a whole (malformed JSON, empty, over the limit) is an error carrying an
+// Error. The split tolerates duplicate names so a duplicate inside an element
+// is that element's error.
+func (s *Server) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
 	var elems []jsontext.Value
 	if err := json.Unmarshal(data, &elems, jsontext.AllowDuplicateNames(true)); err != nil {
-		return nil, batchError(NewError(CodeParseError, err.Error()))
+		return nil, NewError(CodeParseError, err.Error()).Err()
 	}
 	if len(elems) == 0 {
-		return nil, batchError(NewError(CodeInvalidRequest, "empty batch"))
+		return nil, NewError(CodeInvalidRequest, "empty batch").Err()
 	}
 	s.mu.RLock()
 	limit := s.maxBatch
 	s.mu.RUnlock()
 	if limit > 0 && len(elems) > limit {
-		return nil, batchError(NewError(CodeInvalidRequest, fmt.Sprintf("batch of %d exceeds limit of %d", len(elems), limit)))
+		return nil, NewError(CodeInvalidRequest, fmt.Sprintf("batch of %d exceeds limit of %d", len(elems), limit)).Err()
 	}
-	return elems, Response{}
+	return elems, nil
 }
 
 // decode reads one encoded request. The server's options are payload-only, so the
