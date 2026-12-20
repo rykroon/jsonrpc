@@ -157,6 +157,45 @@ func ExampleServer_ServeMessage() {
 	// Output: {"jsonrpc":"2.0","result":"ping","id":1}
 }
 
+// ExampleServer_SetBatchPlanner runs consecutive calls to the same method
+// concurrently and keeps different methods in order: the batch below runs as
+// stages [[0,1],[2]]. The planner only plans; replies keep element order.
+func ExampleServer_SetBatchPlanner() {
+	s := jsonrpc.NewServer()
+	s.SetBatchPlanner(func(reqs []jsonrpc.Request) [][]int {
+		var plan [][]int
+		for i, req := range reqs {
+			if i > 0 && req.Method() == reqs[i-1].Method() {
+				plan[len(plan)-1] = append(plan[len(plan)-1], i)
+			} else {
+				plan = append(plan, []int{i})
+			}
+		}
+		return plan
+	})
+	s.SetBatchConcurrency(16)
+	s.SetMaxBatchSize(100)
+	s.Register("double", func(_ context.Context, p struct {
+		N int `json:"n"`
+	}) (int, error) {
+		return 2 * p.N, nil
+	})
+	s.Register("negate", func(_ context.Context, p struct {
+		N int `json:"n"`
+	}) (int, error) {
+		return -p.N, nil
+	})
+
+	in := []byte(`[
+		{"jsonrpc":"2.0","method":"double","params":{"n":1},"id":1},
+		{"jsonrpc":"2.0","method":"double","params":{"n":2},"id":2},
+		{"jsonrpc":"2.0","method":"negate","params":{"n":3},"id":3}
+	]`)
+	out, _ := s.ServeMessage(context.Background(), in)
+	fmt.Println(string(out))
+	// Output: [{"jsonrpc":"2.0","result":2,"id":1},{"jsonrpc":"2.0","result":4,"id":2},{"jsonrpc":"2.0","result":-3,"id":3}]
+}
+
 // ExampleServer_SetOptions installs json/v2 options every typed method decodes
 // and marshals with. Here a marshaler renders time.Time as Unix seconds without
 // the result type carrying a MarshalJSONTo method of its own.

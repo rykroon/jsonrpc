@@ -58,12 +58,17 @@ type Server struct {
 	// opts governs params and results, never the envelope. Nil means json/v2's
 	// defaults.
 	opts json.Options
+	// Batch scheduling; see batch.go. Zero limits mean unlimited.
+	batchPlanner     BatchPlanner
+	batchConcurrency int
+	maxBatchSize     int
 }
 
 func NewServer() *Server {
 	return &Server{
 		methods:      map[string]RawHandler{},
 		errorHandler: DefaultErrorHandler,
+		batchPlanner: Sequential(),
 	}
 }
 
@@ -183,10 +188,13 @@ func (s *Server) Serve(ctx context.Context, req Request) Response {
 }
 
 // ServeMessage parses one JSON-RPC message, dispatches it, and returns the
-// response bytes; a notification yields (nil, nil). Batches are dispatched
-// element by element; one of only notifications yields (nil, nil), and an
-// empty one is an Invalid Request. JSON-RPC errors are returned in-band; the
-// error return is for response marshaling failures.
+// response bytes; a notification yields (nil, nil). A batch's valid requests
+// run in the order and concurrency its BatchPlanner chooses, sequentially by
+// default, and its replies keep element order; one of only notifications
+// yields (nil, nil), an empty one is an Invalid Request, and so is one larger
+// than SetMaxBatchSize allows. A handler panic in a batch is re-raised here
+// once its stage finishes. JSON-RPC errors are returned in-band; the error
+// return is for response marshaling failures.
 func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontext.Value, error) {
 	if data.Kind() == '[' {
 		return s.serveBatch(ctx, data)
@@ -216,16 +224,42 @@ func (s *Server) serveBatch(ctx context.Context, data jsontext.Value) (jsontext.
 	if len(elems) == 0 {
 		return s.marshalMessageError(s.handleError(ctx, Request{}, NewError(CodeInvalidRequest, "empty batch").Err()), ID{})
 	}
-	responses := make([]Response, 0, len(elems))
-	for _, elem := range elems {
+	s.mu.RLock()
+	planner, concurrency, maxSize := s.batchPlanner, s.batchConcurrency, s.maxBatchSize
+	s.mu.RUnlock()
+	if maxSize > 0 && len(elems) > maxSize {
+		msg := fmt.Sprintf("batch too large: %d elements, max %d", len(elems), maxSize)
+		return s.marshalMessageError(s.handleError(ctx, Request{}, NewError(CodeInvalidRequest, msg).Err()), ID{})
+	}
+
+	// slots holds one reply per element, in element order. Bad elements are
+	// answered now; the valid ones go to the planner, pos mapping each back to
+	// its slot.
+	slots := make([]Response, len(elems))
+	reqs := make([]Request, 0, len(elems))
+	pos := make([]int, 0, len(elems))
+	for i, elem := range elems {
 		var req Request
 		if err := s.decode(elem, &req); err != nil {
 			id := req.ID()
 			e := s.handleError(ctx, req, classifyDecodeError(err).Err())
-			responses = append(responses, NewErrorResponse(e, id))
+			slots[i] = NewErrorResponse(e, id)
 			continue
 		}
-		if resp := s.Serve(ctx, req); !resp.IsZero() {
+		reqs = append(reqs, req)
+		pos = append(pos, i)
+	}
+	if len(reqs) > 0 {
+		plan := planner(reqs)
+		validatePlan(plan, len(reqs))
+		for _, stage := range plan {
+			s.runStage(ctx, stage, reqs, pos, slots, concurrency)
+		}
+	}
+
+	responses := make([]Response, 0, len(slots))
+	for _, resp := range slots {
+		if !resp.IsZero() {
 			responses = append(responses, resp)
 		}
 	}

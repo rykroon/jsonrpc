@@ -12,6 +12,8 @@
 //   - Server.Serve dispatches one decoded Request. Server.ServeMessage parses
 //     raw bytes first, batches included, for transports like WebSocket or
 //     stdio; HTTP adapters that want parse failures as HTTP 400 call Serve.
+//   - Server.SetBatchPlanner, SetBatchConcurrency, and SetMaxBatchSize govern
+//     how ServeMessage runs a batch; see Batches.
 //
 // Middleware — func(RawHandler) RawHandler — is passed per method or
 // server-wide via Server.Use, and works on the raw layer so one middleware
@@ -88,6 +90,28 @@
 //		log.Printf("rpc %s: %v", req.Method(), err)
 //		return jsonrpc.NewError(jsonrpc.CodeInternalError, "internal error")
 //	})
+//
+// # Batches
+//
+// ServeMessage answers a batch's bad elements itself and hands the valid
+// requests to a BatchPlanner, which returns stages of indexes into them: the
+// requests of one stage run concurrently, and each stage starts once the
+// previous one has finished. Sequential, the default, runs one at a time in
+// element order; Concurrent runs them all at once. A planner only decides the
+// schedule. The server runs the requests, caps each stage at
+// SetBatchConcurrency, and returns the replies in element order whatever the
+// stages were. A plan that skips or repeats an index panics.
+//
+// Running a batch concurrently is allowed by the spec, but a client may still
+// send calls where a later one depends on an earlier one; a custom planner can
+// keep such calls in separate stages, for example by running only consecutive
+// calls to the same method together.
+//
+// A handler panic is not recovered in a batch either: the rest of its stage
+// finishes, no later stage runs, and the panic is raised again on the
+// goroutine that called ServeMessage, so a goroutine the server started never
+// takes the process down. SetMaxBatchSize caps a batch's elements; a larger
+// one is a single Invalid Request error, and none of it runs.
 //
 // # Client
 //

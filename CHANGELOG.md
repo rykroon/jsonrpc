@@ -4,6 +4,25 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the major
 version is 0, minor releases may carry breaking changes.
 
+## [Unreleased]
+
+### Added
+
+- **Batch scheduling.** `Server.SetBatchPlanner` installs a `BatchPlanner`,
+  `func([]Request) [][]int`, which returns stages of indexes into a batch's
+  valid requests: the requests of one stage run concurrently, and each stage
+  starts once the previous one finishes. `Sequential` (the default, today's
+  behavior) and `Concurrent` are provided. The server runs the requests, so
+  replies always keep element order, and a plan that skips or repeats an index
+  panics. A handler panic inside a concurrent stage is raised again on the
+  goroutine that called `ServeMessage` once the stage finishes, and no later
+  stage runs.
+- **`Server.SetBatchConcurrency`** caps how many requests of one stage run at
+  once. Zero, the default, means no cap.
+- **`Server.SetMaxBatchSize`** caps the number of elements in a batch. A larger
+  batch is answered with a single Invalid Request error, and none of it runs.
+  Zero, the default, means no cap.
+
 ## [v0.7.0] — 2026-11-21
 
 ### Migrating from v0.6.0
