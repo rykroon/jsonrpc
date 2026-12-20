@@ -212,6 +212,93 @@ func TestBatchInvalidElements(t *testing.T) {
 	})
 }
 
+func TestBatchMaxSize(t *testing.T) {
+	newLimited := func(t *testing.T, limit int) (*Server, *int) {
+		t.Helper()
+		calls := new(int)
+		s := NewServer()
+		s.SetMaxBatchSize(limit)
+		s.Register("add", func(_ context.Context, p addParams) (addResult, error) {
+			*calls++
+			return addResult{Sum: p.A + p.B}, nil
+		})
+		return s, calls
+	}
+	call := func(id int) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","method":"add","params":{"a":%d,"b":1},"id":%d}`, id, id)
+	}
+	const note = `{"jsonrpc":"2.0","method":"add","params":{"a":1,"b":1}}`
+
+	t.Run("at the limit is served", func(t *testing.T) {
+		s, calls := newLimited(t, 2)
+		out, err := s.ServeMessage(context.Background(), []byte("["+call(1)+","+call(2)+"]"))
+		require.NoError(t, err)
+		require.Len(t, decodeResponses(t, out), 2)
+		require.Equal(t, 2, *calls)
+	})
+
+	t.Run("over the limit is one Invalid Request", func(t *testing.T) {
+		s, calls := newLimited(t, 2)
+		out, err := s.ServeMessage(context.Background(), []byte("["+call(1)+","+call(2)+","+call(3)+"]"))
+		require.NoError(t, err)
+
+		// One Response object, like an empty batch, not an array.
+		resp := decodeResponse(t, out)
+		require.True(t, resp.isError())
+		require.Equal(t, CodeInvalidRequest, resp.error.Code())
+		require.JSONEq(t, "null", resp.id.String())
+		require.Zero(t, *calls, "no handler runs")
+	})
+
+	t.Run("over the limit with only notifications still errors", func(t *testing.T) {
+		s, calls := newLimited(t, 2)
+		out, err := s.ServeMessage(context.Background(), []byte("["+note+","+note+","+note+"]"))
+		require.NoError(t, err)
+		resp := decodeResponse(t, out)
+		require.Equal(t, CodeInvalidRequest, resp.error.Code())
+		require.Zero(t, *calls)
+	})
+
+	t.Run("error handler gets a zero request", func(t *testing.T) {
+		var called bool
+		s := NewServer()
+		s.SetMaxBatchSize(1)
+		s.SetErrorHandler(func(_ context.Context, req Request, _ error) Error {
+			called = true
+			require.Zero(t, req)
+			return NewError(CodeServerError, "rejected")
+		})
+		code, _, _ := decodeError(t, s, "["+call(1)+","+call(2)+"]")
+		require.True(t, called)
+		require.Equal(t, CodeServerError, code)
+	})
+
+	t.Run("default is unlimited", func(t *testing.T) {
+		s := newTestServer(t)
+		elems := make([]string, 1000)
+		for i := range elems {
+			elems[i] = call(i + 1)
+		}
+		data := "[" + elems[0]
+		for _, e := range elems[1:] {
+			data += "," + e
+		}
+		data += "]"
+		out, err := s.ServeMessage(context.Background(), []byte(data))
+		require.NoError(t, err)
+		require.Len(t, decodeResponses(t, out), 1000)
+	})
+
+	t.Run("negative panics", func(t *testing.T) {
+		require.Panics(t, func() { NewServer().SetMaxBatchSize(-1) })
+	})
+
+	t.Run("after Register panics", func(t *testing.T) {
+		s := newTestServer(t)
+		require.Panics(t, func() { s.SetMaxBatchSize(10) })
+	})
+}
+
 func TestBatchMalformedJSONIsSingleParseError(t *testing.T) {
 	s := newTestServer(t)
 	data := []byte(`[{"jsonrpc":"2.0","method":"add","id":1},{"jsonrpc":`)

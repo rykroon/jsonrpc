@@ -58,6 +58,8 @@ type Server struct {
 	// opts governs params and results, never the envelope. Nil means json/v2's
 	// defaults.
 	opts json.Options
+	// maxBatch caps the elements in one batch; 0 means no limit.
+	maxBatch int
 }
 
 func NewServer() *Server {
@@ -102,6 +104,22 @@ func (s *Server) SetErrorHandler(h ErrorHandler) {
 		panic("jsonrpc: SetErrorHandler must be called before registering methods")
 	}
 	s.errorHandler = h
+}
+
+// SetMaxBatchSize limits the number of elements in a batch; 0, the default,
+// means no limit. A larger batch is answered with one Invalid Request error,
+// like an empty batch, and no handler runs. Panics once any method is
+// registered, or on n < 0.
+func (s *Server) SetMaxBatchSize(n int) {
+	if n < 0 {
+		panic("jsonrpc: SetMaxBatchSize requires n >= 0")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.methods) > 0 {
+		panic("jsonrpc: SetMaxBatchSize must be called before registering methods")
+	}
+	s.maxBatch = n
 }
 
 // handleError runs the ErrorHandler.
@@ -185,47 +203,25 @@ func (s *Server) Serve(ctx context.Context, req Request) Response {
 // ServeMessage parses one JSON-RPC message, dispatches it, and returns the
 // response bytes; a notification yields (nil, nil). Batches are dispatched
 // element by element; one of only notifications yields (nil, nil), and an
-// empty one is an Invalid Request. JSON-RPC errors are returned in-band; the
-// error return is for response marshaling failures.
+// empty one, or one over the SetMaxBatchSize limit, is an Invalid Request.
+// JSON-RPC errors are returned in-band; the error return is for response
+// marshaling failures.
 func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontext.Value, error) {
-	if data.Kind() == '[' {
-		return s.serveBatch(ctx, data)
+	if data.Kind() != '[' {
+		resp := s.decodeAndServe(ctx, data)
+		if resp.IsZero() {
+			return nil, nil
+		}
+		return marshalResponse(resp)
 	}
-	var req Request
-	if err := s.decode(data, &req); err != nil {
-		id := req.ID()
-		e := s.handleError(ctx, req, classifyDecodeError(err).Err())
-		// An id read before the failure lets the client correlate.
-		return s.marshalMessageError(e, id)
-	}
-	resp := s.Serve(ctx, req)
-	if resp.IsZero() {
-		return nil, nil
-	}
-	return marshalResponse(resp)
-}
-
-// serveBatch decodes each element independently, so one bad element yields one
-// error entry. The array split tolerates duplicate names so a duplicate inside
-// an element is that element's error.
-func (s *Server) serveBatch(ctx context.Context, data jsontext.Value) (jsontext.Value, error) {
-	var elems []jsontext.Value
-	if err := json.Unmarshal(data, &elems, jsontext.AllowDuplicateNames(true)); err != nil {
-		return s.marshalMessageError(s.handleError(ctx, Request{}, NewError(CodeParseError, err.Error()).Err()), ID{})
-	}
-	if len(elems) == 0 {
-		return s.marshalMessageError(s.handleError(ctx, Request{}, NewError(CodeInvalidRequest, "empty batch").Err()), ID{})
+	elems, err := s.splitBatch(data)
+	if err != nil {
+		// A batch-level failure has no request to blame and no id to echo.
+		return marshalResponse(NewErrorResponse(s.handleError(ctx, Request{}, err), ID{}))
 	}
 	responses := make([]Response, 0, len(elems))
 	for _, elem := range elems {
-		var req Request
-		if err := s.decode(elem, &req); err != nil {
-			id := req.ID()
-			e := s.handleError(ctx, req, classifyDecodeError(err).Err())
-			responses = append(responses, NewErrorResponse(e, id))
-			continue
-		}
-		if resp := s.Serve(ctx, req); !resp.IsZero() {
+		if resp := s.decodeAndServe(ctx, elem); !resp.IsZero() {
 			responses = append(responses, resp)
 		}
 	}
@@ -235,7 +231,40 @@ func (s *Server) serveBatch(ctx context.Context, data jsontext.Value) (jsontext.
 	return marshalResponse(responses)
 }
 
-// decode reads one message. The server's options are payload-only, so the
+// decodeAndServe decodes one encoded request, a whole message or one batch
+// element, and serves it. A decode failure becomes an error Response.
+func (s *Server) decodeAndServe(ctx context.Context, data jsontext.Value) Response {
+	var req Request
+	if err := s.decode(data, &req); err != nil {
+		// An id read before the failure lets the client correlate.
+		id := req.ID()
+		return NewErrorResponse(s.handleError(ctx, req, classifyDecodeError(err).Err()), id)
+	}
+	return s.Serve(ctx, req)
+}
+
+// splitBatch splits a batch into its encoded elements. A failure of the batch
+// as a whole (malformed JSON, empty, over the limit) is an error carrying an
+// Error. The split tolerates duplicate names so a duplicate inside an element
+// is that element's error.
+func (s *Server) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
+	var elems []jsontext.Value
+	if err := json.Unmarshal(data, &elems, jsontext.AllowDuplicateNames(true)); err != nil {
+		return nil, NewError(CodeParseError, err.Error()).Err()
+	}
+	if len(elems) == 0 {
+		return nil, NewError(CodeInvalidRequest, "empty batch").Err()
+	}
+	s.mu.RLock()
+	limit := s.maxBatch
+	s.mu.RUnlock()
+	if limit > 0 && len(elems) > limit {
+		return nil, NewError(CodeInvalidRequest, fmt.Sprintf("batch of %d exceeds limit of %d", len(elems), limit)).Err()
+	}
+	return elems, nil
+}
+
+// decode reads one encoded request. The server's options are payload-only, so the
 // envelope always decodes its own way.
 func (s *Server) decode(data jsontext.Value, req *Request) error {
 	return json.Unmarshal(data, req)
@@ -255,11 +284,6 @@ func classifyDecodeError(err error) Error {
 		err = se.Err
 	}
 	return NewError(CodeInvalidRequest, err.Error())
-}
-
-// marshalMessageError writes the error for a message that never reached Serve.
-func (s *Server) marshalMessageError(e Error, id ID) (jsontext.Value, error) {
-	return marshalResponse(NewErrorResponse(e, id))
 }
 
 // marshalResponse returns no bytes on failure rather than a partial buffer.

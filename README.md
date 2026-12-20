@@ -186,6 +186,9 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   decoded and results encoded. They never reach the envelope, whose wire
   form the spec fixes. `Client.SetOptions` installs the same policy on the
   calling side.
+- `Server.SetMaxBatchSize` — cap the elements in one batch. A larger batch
+  is answered with a single Invalid Request error and no handler runs.
+  Unlimited by default.
 - `NewRequest` / `NewNotification` — construct requests from a `Params` and
   an `ID`.
 - `Params` / `NewParams` — a request's params. `NewParams` requires an object

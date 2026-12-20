@@ -141,6 +141,10 @@
 // marshaler or unmarshaler for either is ignored there. Error data is
 // payload too: marshal it with Error.WithData's options.
 //
+// Server.SetMaxBatchSize caps the elements in one batch. A larger batch is
+// answered with a single Invalid Request error and no handler runs. The
+// default, 0, means no limit.
+//
 // # Not included
 //
 // Client-side batching: Sender is a single request/response seam.

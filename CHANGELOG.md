@@ -4,6 +4,14 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the major
 version is 0, minor releases may carry breaking changes.
 
+## [Unreleased]
+
+### Added
+
+- **`Server.SetMaxBatchSize`** caps the elements in one batch. A larger batch
+  is answered with a single Invalid Request error (null id, through the
+  ErrorHandler) and no handler runs. The default, 0, means no limit.
+
 ## [v0.7.0] — 2026-11-21
 
 ### Migrating from v0.6.0
