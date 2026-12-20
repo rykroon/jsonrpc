@@ -58,6 +58,8 @@ type Server struct {
 	// opts governs params and results, never the envelope. Nil means json/v2's
 	// defaults.
 	opts json.Options
+	// maxBatch caps the elements in one batch; 0 means no limit.
+	maxBatch int
 }
 
 func NewServer() *Server {
@@ -102,6 +104,22 @@ func (s *Server) SetErrorHandler(h ErrorHandler) {
 		panic("jsonrpc: SetErrorHandler must be called before registering methods")
 	}
 	s.errorHandler = h
+}
+
+// SetMaxBatchSize limits the number of elements in a batch; 0, the default,
+// means no limit. A larger batch is answered with one Invalid Request error,
+// like an empty batch, and no handler runs. Panics once any method is
+// registered, or on n < 0.
+func (s *Server) SetMaxBatchSize(n int) {
+	if n < 0 {
+		panic("jsonrpc: SetMaxBatchSize requires n >= 0")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.methods) > 0 {
+		panic("jsonrpc: SetMaxBatchSize must be called before registering methods")
+	}
+	s.maxBatch = n
 }
 
 // handleError runs the ErrorHandler.
@@ -185,7 +203,7 @@ func (s *Server) Serve(ctx context.Context, req Request) Response {
 // ServeMessage parses one JSON-RPC message, dispatches it, and returns the
 // response bytes; a notification yields (nil, nil). Batches are dispatched
 // element by element; one of only notifications yields (nil, nil), and an
-// empty one is an Invalid Request. JSON-RPC errors are returned in-band; the
+// empty one, or one over the SetMaxBatchSize limit, is an Invalid Request. JSON-RPC errors are returned in-band; the
 // error return is for response marshaling failures.
 func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontext.Value, error) {
 	if data.Kind() == '[' {
@@ -215,6 +233,13 @@ func (s *Server) serveBatch(ctx context.Context, data jsontext.Value) (jsontext.
 	}
 	if len(elems) == 0 {
 		return s.marshalMessageError(s.handleError(ctx, Request{}, NewError(CodeInvalidRequest, "empty batch").Err()), ID{})
+	}
+	s.mu.RLock()
+	limit := s.maxBatch
+	s.mu.RUnlock()
+	if limit > 0 && len(elems) > limit {
+		msg := fmt.Sprintf("batch of %d exceeds limit of %d", len(elems), limit)
+		return s.marshalMessageError(s.handleError(ctx, Request{}, NewError(CodeInvalidRequest, msg).Err()), ID{})
 	}
 	responses := make([]Response, 0, len(elems))
 	for _, elem := range elems {
