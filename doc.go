@@ -143,11 +143,12 @@
 //
 // Server.SetMaxBatchSize caps the elements in one batch. A larger batch is
 // answered with a single Invalid Request error and no handler runs. The
-// default, 0, means no limit.
+// default is DefaultMaxBatchSize (100); 0 means no limit.
 //
 // Server.SetBatchMode chooses how a batch's elements run: BatchSequential,
-// the default, serves them one at a time; BatchConcurrent serves up to
-// runtime.GOMAXPROCS(0) at once. Responses keep the batch's order either way.
+// the default, serves them one at a time; BatchConcurrent serves each in its
+// own goroutine, all at once, so the batch size limit bounds how many run.
+// Responses keep the batch's order either way.
 // A handler panic under BatchConcurrent is re-raised on the goroutine that
 // called ServeMessage.
 //

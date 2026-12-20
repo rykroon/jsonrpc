@@ -279,20 +279,43 @@ func TestBatchMaxSize(t *testing.T) {
 		require.Equal(t, CodeServerError, code)
 	})
 
-	t.Run("default is unlimited", func(t *testing.T) {
-		s := newTestServer(t)
-		elems := make([]string, 1000)
+	batchOf := func(n int) []byte {
+		elems := make([]string, n)
 		for i := range elems {
 			elems[i] = call(i + 1)
 		}
-		data := "[" + elems[0]
-		for _, e := range elems[1:] {
-			data += "," + e
-		}
-		data += "]"
-		out, err := s.ServeMessage(context.Background(), []byte(data))
+		return []byte("[" + strings.Join(elems, ",") + "]")
+	}
+
+	t.Run("default is DefaultMaxBatchSize", func(t *testing.T) {
+		// No SetMaxBatchSize call: NewServer's default applies.
+		s := NewServer()
+		calls := 0
+		s.Register("add", func(_ context.Context, p addParams) (addResult, error) {
+			calls++
+			return addResult{Sum: p.A + p.B}, nil
+		})
+
+		out, err := s.ServeMessage(context.Background(), batchOf(DefaultMaxBatchSize))
+		require.NoError(t, err)
+		require.Len(t, decodeResponses(t, out), DefaultMaxBatchSize)
+
+		calls = 0
+		out, err = s.ServeMessage(context.Background(), batchOf(DefaultMaxBatchSize+1))
+		require.NoError(t, err)
+		resp := decodeResponse(t, out)
+		require.True(t, resp.isError())
+		require.Equal(t, CodeInvalidRequest, resp.error.Code())
+		require.JSONEq(t, "null", resp.id.String())
+		require.Zero(t, calls, "no handler runs")
+	})
+
+	t.Run("zero means no limit", func(t *testing.T) {
+		s, calls := newLimited(t, 0)
+		out, err := s.ServeMessage(context.Background(), batchOf(1000))
 		require.NoError(t, err)
 		require.Len(t, decodeResponses(t, out), 1000)
+		require.Equal(t, 1000, *calls)
 	})
 
 	t.Run("negative panics", func(t *testing.T) {
@@ -1277,9 +1300,10 @@ func TestBatchModesSameOutput(t *testing.T) {
 	}
 }
 
-func TestBatchConcurrentRunsAtOnce(t *testing.T) {
-	const n = 2
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(n))
+func TestBatchConcurrentUncapped(t *testing.T) {
+	// One P, yet every element must be in flight at once for any to finish.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const n = 8
 
 	var arrived sync.WaitGroup
 	arrived.Add(n)
@@ -1293,16 +1317,23 @@ func TestBatchConcurrentRunsAtOnce(t *testing.T) {
 		case <-done:
 			return true, nil
 		case <-time.After(5 * time.Second):
-			return false, errors.New("elements did not run concurrently")
+			return false, errors.New("elements did not all run at once")
 		}
 	})
-	data := []byte(`[
-		{"jsonrpc":"2.0","method":"wait","id":1},
-		{"jsonrpc":"2.0","method":"wait","id":2}
-	]`)
-	out, err := s.ServeMessage(context.Background(), data)
+	var b strings.Builder
+	b.WriteString("[")
+	for i := range n {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"jsonrpc":"2.0","method":"wait","id":%d}`, i)
+	}
+	b.WriteString("]")
+	out, err := s.ServeMessage(context.Background(), []byte(b.String()))
 	require.NoError(t, err)
-	for _, r := range decodeResponses(t, out) {
+	resps := decodeResponses(t, out)
+	require.Len(t, resps, n)
+	for _, r := range resps {
 		require.False(t, r.isError(), "%v", r.error)
 	}
 }
@@ -1334,43 +1365,7 @@ func TestBatchConcurrentPreservesOrder(t *testing.T) {
 	}
 }
 
-func TestBatchConcurrentCap(t *testing.T) {
-	const procs = 2
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
-
-	var inFlight, peak atomic.Int32
-	s := NewServer()
-	s.SetBatchMode(BatchConcurrent)
-	s.Register("work", func(_ context.Context, _ struct{}) (bool, error) {
-		cur := inFlight.Add(1)
-		for {
-			old := peak.Load()
-			if cur <= old || peak.CompareAndSwap(old, cur) {
-				break
-			}
-		}
-		time.Sleep(5 * time.Millisecond)
-		inFlight.Add(-1)
-		return true, nil
-	})
-	var b strings.Builder
-	b.WriteString("[")
-	for i := range 20 {
-		if i > 0 {
-			b.WriteString(",")
-		}
-		fmt.Fprintf(&b, `{"jsonrpc":"2.0","method":"work","id":%d}`, i)
-	}
-	b.WriteString("]")
-	out, err := s.ServeMessage(context.Background(), []byte(b.String()))
-	require.NoError(t, err)
-	require.Len(t, decodeResponses(t, out), 20)
-	require.LessOrEqual(t, peak.Load(), int32(procs))
-}
-
 func TestBatchConcurrentPanicReachesCaller(t *testing.T) {
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
-
 	var served atomic.Int32
 	s := NewServer()
 	s.SetBatchMode(BatchConcurrent)
@@ -1399,31 +1394,6 @@ func TestBatchConcurrentPanicReachesCaller(t *testing.T) {
 	err, ok := recovered.(error)
 	require.True(t, ok)
 	require.ErrorIs(t, err, sentinel)
-	require.Contains(t, err.Error(), "goroutine") // the worker's stack
+	require.Contains(t, err.Error(), "goroutine") // the panicking goroutine's stack
 	require.Equal(t, int32(3), served.Load())
-}
-
-func TestBatchConcurrentPanicSkipsNoElements(t *testing.T) {
-	// One slot: under a worker pool, the first panic would end the only
-	// worker and leave the rest of the batch unserved.
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-
-	var served atomic.Int32
-	s := NewServer()
-	s.SetBatchMode(BatchConcurrent)
-	s.Register("ok", func(_ context.Context, _ struct{}) (bool, error) {
-		served.Add(1)
-		return true, nil
-	})
-	s.Register("panic", func(_ context.Context, _ struct{}) (bool, error) {
-		panic("boom")
-	})
-	data := []byte(`[
-		{"jsonrpc":"2.0","method":"panic","id":1},
-		{"jsonrpc":"2.0","method":"panic","id":2},
-		{"jsonrpc":"2.0","method":"ok","id":3},
-		{"jsonrpc":"2.0","method":"ok","id":4}
-	]`)
-	require.Panics(t, func() { s.ServeMessage(context.Background(), data) })
-	require.Equal(t, int32(2), served.Load())
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"runtime"
 	"runtime/debug"
 	"sync"
 )
@@ -60,7 +59,7 @@ type BatchMode int
 const (
 	// BatchSequential serves one element at a time, in order. The default.
 	BatchSequential BatchMode = iota
-	// BatchConcurrent serves up to runtime.GOMAXPROCS(0) elements at once.
+	// BatchConcurrent serves every request in its own goroutine, all at once.
 	BatchConcurrent
 )
 
@@ -91,10 +90,15 @@ type Server struct {
 	batchMode BatchMode
 }
 
+// DefaultMaxBatchSize is the batch size limit NewServer installs.
+// SetMaxBatchSize changes it; SetMaxBatchSize(0) removes it.
+const DefaultMaxBatchSize = 100
+
 func NewServer() *Server {
 	return &Server{
 		methods:      map[string]RawHandler{},
 		errorHandler: DefaultErrorHandler,
+		maxBatch:     DefaultMaxBatchSize,
 	}
 }
 
@@ -135,8 +139,8 @@ func (s *Server) SetErrorHandler(h ErrorHandler) {
 	s.errorHandler = h
 }
 
-// SetMaxBatchSize limits the number of elements in a batch; 0, the default,
-// means no limit. A larger batch is answered with one Invalid Request error,
+// SetMaxBatchSize limits the number of elements in a batch. It defaults to
+// DefaultMaxBatchSize; 0 means no limit. A larger batch is answered with one Invalid Request error,
 // like an empty batch, and no handler runs. Panics once any method is
 // registered, or on n < 0.
 func (s *Server) SetMaxBatchSize(n int) {
@@ -152,9 +156,9 @@ func (s *Server) SetMaxBatchSize(n int) {
 }
 
 // SetBatchMode selects how the elements of a batch are processed; the default
-// is BatchSequential. Under BatchConcurrent, up to runtime.GOMAXPROCS(0)
-// elements, notifications included, run at once; responses keep the batch's
-// order. Panics once any method is registered, or on an unknown mode.
+// is BatchSequential. Under BatchConcurrent every element, notifications
+// included, runs in its own goroutine, all at once, so the SetMaxBatchSize
+// limit bounds how many run at once; responses keep the batch's order. Panics once any method is registered, or on an unknown mode.
 func (s *Server) SetBatchMode(m BatchMode) {
 	if m != BatchSequential && m != BatchConcurrent {
 		panic(fmt.Sprintf("jsonrpc: SetBatchMode: unknown mode %v", m))
@@ -302,7 +306,7 @@ func (s *Server) serveBatch(ctx context.Context, elems []jsontext.Value) []Respo
 }
 
 // serveConcurrent fills results[i] for elems[i], one goroutine per element,
-// with at most GOMAXPROCS running at once. A panic stops only its own
+// all running at once. A panic stops only its own
 // element; the first is re-raised here after every element finishes, so it
 // reaches the caller's recover rather than crashing the process.
 func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, results []Response) {
@@ -311,11 +315,8 @@ func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, re
 		panicMu sync.Mutex
 		pe      *panicError
 	)
-	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
 	for i, elem := range elems {
-		sem <- struct{}{} // blocks while GOMAXPROCS elements are running
 		wg.Go(func() {
-			defer func() { <-sem }()
 			defer func() {
 				if v := recover(); v != nil {
 					panicMu.Lock()

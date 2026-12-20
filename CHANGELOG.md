@@ -10,14 +10,23 @@ version is 0, minor releases may carry breaking changes.
 
 - **`Server.SetMaxBatchSize`** caps the elements in one batch. A larger batch
   is answered with a single Invalid Request error (null id, through the
-  ErrorHandler) and no handler runs. The default, 0, means no limit.
+  ErrorHandler) and no handler runs. The default is the new
+  **`DefaultMaxBatchSize`** (100); 0 means no limit.
 - **`Server.SetBatchMode`** with **`BatchSequential`** (the default, as before)
-  and **`BatchConcurrent`**, which serves up to `runtime.GOMAXPROCS(0)` batch
-  elements at once. Responses keep the batch's order. A handler panic in a
-  concurrent batch is re-raised on the goroutine that called `ServeMessage`,
-  wrapped with the panicking goroutine's stack.
+  and **`BatchConcurrent`**, which serves every batch element in its own
+  goroutine, all at once; the batch size limit bounds how many run.
+  Responses keep the batch's order. A handler panic in a concurrent batch is
+  re-raised on the goroutine that called `ServeMessage`, wrapped with the
+  panicking goroutine's stack.
 - Doc comments now state that handlers, middleware, and the `ErrorHandler`
   must be safe for concurrent use.
+
+### Changed
+
+- **Batches are capped at 100 elements by default.** v0.7.0 accepted a batch
+  of any size; a larger one is now answered with a single Invalid Request
+  error. Call `SetMaxBatchSize(0)` before registering methods to restore the
+  old behaviour, or pass a higher limit.
 
 ## [v0.7.0] — 2026-11-21
 
