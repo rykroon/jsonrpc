@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"runtime"
+	"runtime/debug"
 	"sync"
 )
 
@@ -18,9 +20,12 @@ type Handler[P, R any] func(context.Context, P) (R, error)
 // the request Serve received, so a Request a middleware passes to next changes
 // only what the handlers after it see. A nil result is sent as null; a result
 // that is not valid JSON is an error. Every error goes to the ErrorHandler.
+// A RawHandler must be safe for concurrent use: overlapping ServeMessage calls,
+// and the elements of a batch under BatchConcurrent, run it at once.
 type RawHandler func(ctx context.Context, req Request) (jsontext.Value, error)
 
-// Middleware wraps a RawHandler. mw[0] is outermost.
+// Middleware wraps a RawHandler. mw[0] is outermost. The RawHandler it returns
+// must be safe for concurrent use.
 type Middleware func(next RawHandler) RawHandler
 
 // ErrorHandler turns every error the server reports, from decoding, a handler,
@@ -28,7 +33,7 @@ type Middleware func(next RawHandler) RawHandler
 // FromError). req
 // is zero when nothing could be decoded and may be partial after a failed
 // decode. It also runs for notifications, whose result is discarded, so the
-// failure can be logged.
+// failure can be logged. It must be safe for concurrent use.
 type ErrorHandler func(ctx context.Context, req Request, err error) Error
 
 // DefaultErrorHandler sends an error carrying an Error verbatim and reports anything else as an
@@ -49,7 +54,29 @@ func chain(h RawHandler, mw []Middleware) RawHandler {
 	return h
 }
 
+// BatchMode selects how ServeMessage processes the elements of a batch.
+type BatchMode int
+
+const (
+	// BatchSequential serves one element at a time, in order. The default.
+	BatchSequential BatchMode = iota
+	// BatchConcurrent serves up to runtime.GOMAXPROCS(0) elements at once.
+	BatchConcurrent
+)
+
+func (m BatchMode) String() string {
+	switch m {
+	case BatchSequential:
+		return "BatchSequential"
+	case BatchConcurrent:
+		return "BatchConcurrent"
+	}
+	return fmt.Sprintf("BatchMode(%d)", int(m))
+}
+
 // Server is a registry of JSON-RPC methods that dispatches requests to them.
+// It is safe for concurrent use once its methods are registered; the
+// handlers, middleware, and ErrorHandler it runs must be too.
 type Server struct {
 	mu           sync.RWMutex
 	methods      map[string]RawHandler
@@ -60,6 +87,8 @@ type Server struct {
 	opts json.Options
 	// maxBatch caps the elements in one batch; 0 means no limit.
 	maxBatch int
+	// batchMode selects sequential or concurrent batch processing.
+	batchMode BatchMode
 }
 
 func NewServer() *Server {
@@ -120,6 +149,22 @@ func (s *Server) SetMaxBatchSize(n int) {
 		panic("jsonrpc: SetMaxBatchSize must be called before registering methods")
 	}
 	s.maxBatch = n
+}
+
+// SetBatchMode selects how the elements of a batch are processed; the default
+// is BatchSequential. Under BatchConcurrent, up to runtime.GOMAXPROCS(0)
+// elements, notifications included, run at once; responses keep the batch's
+// order. Panics once any method is registered, or on an unknown mode.
+func (s *Server) SetBatchMode(m BatchMode) {
+	if m != BatchSequential && m != BatchConcurrent {
+		panic(fmt.Sprintf("jsonrpc: SetBatchMode: unknown mode %v", m))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.methods) > 0 {
+		panic("jsonrpc: SetBatchMode must be called before registering methods")
+	}
+	s.batchMode = m
 }
 
 // handleError runs the ErrorHandler.
@@ -204,8 +249,13 @@ func (s *Server) Serve(ctx context.Context, req Request) Response {
 // response bytes; a notification yields (nil, nil). Batches are dispatched
 // element by element; one of only notifications yields (nil, nil), and an
 // empty one, or one over the SetMaxBatchSize limit, is an Invalid Request.
-// JSON-RPC errors are returned in-band; the error return is for response
-// marshaling failures.
+// SetBatchMode decides whether elements run one at a time or concurrently;
+// either way responses keep the batch's order. JSON-RPC errors are returned
+// in-band; the error return is for response marshaling failures.
+//
+// Handler panics are not recovered. Under BatchConcurrent a panic in one
+// element is re-raised on the calling goroutine, wrapped with the stack of the
+// goroutine that panicked, once the other elements finish.
 func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontext.Value, error) {
 	if data.Kind() != '[' {
 		resp := s.decodeAndServe(ctx, data)
@@ -219,16 +269,86 @@ func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontex
 		// A batch-level failure has no request to blame and no id to echo.
 		return marshalResponse(NewErrorResponse(s.handleError(ctx, Request{}, err), ID{}))
 	}
-	responses := make([]Response, 0, len(elems))
-	for _, elem := range elems {
-		if resp := s.decodeAndServe(ctx, elem); !resp.IsZero() {
-			responses = append(responses, resp)
-		}
-	}
+	responses := s.serveBatch(ctx, elems)
 	if len(responses) == 0 {
 		return nil, nil // all notifications: no reply at all, not an empty array
 	}
 	return marshalResponse(responses)
+}
+
+// serveBatch serves each element under the server's BatchMode and returns the
+// non-zero responses in batch order.
+func (s *Server) serveBatch(ctx context.Context, elems []jsontext.Value) []Response {
+	s.mu.RLock()
+	mode := s.batchMode
+	s.mu.RUnlock()
+
+	results := make([]Response, len(elems))
+	if mode == BatchConcurrent && len(elems) > 1 {
+		s.serveConcurrent(ctx, elems, results)
+	} else {
+		for i, elem := range elems {
+			results[i] = s.decodeAndServe(ctx, elem)
+		}
+	}
+
+	responses := results[:0]
+	for _, resp := range results {
+		if !resp.IsZero() {
+			responses = append(responses, resp)
+		}
+	}
+	return responses
+}
+
+// serveConcurrent fills results[i] for elems[i], one goroutine per element,
+// with at most GOMAXPROCS running at once. A panic stops only its own
+// element; the first is re-raised here after every element finishes, so it
+// reaches the caller's recover rather than crashing the process.
+func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, results []Response) {
+	var (
+		wg      sync.WaitGroup
+		panicMu sync.Mutex
+		pe      *panicError
+	)
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, elem := range elems {
+		sem <- struct{}{} // blocks while GOMAXPROCS elements are running
+		wg.Go(func() {
+			defer func() { <-sem }()
+			defer func() {
+				if v := recover(); v != nil {
+					panicMu.Lock()
+					if pe == nil {
+						pe = &panicError{value: v, stack: debug.Stack()}
+					}
+					panicMu.Unlock()
+				}
+			}()
+			results[i] = s.decodeAndServe(ctx, elem)
+		})
+	}
+	wg.Wait()
+	if pe != nil {
+		panic(pe)
+	}
+}
+
+// panicError carries a panic from a batch goroutine to the goroutine that called
+// ServeMessage, with that goroutine's stack, which the re-panic would lose.
+type panicError struct {
+	value any
+	stack []byte
+}
+
+func (p *panicError) Error() string {
+	return fmt.Sprintf("jsonrpc: batch handler panicked: %v\n\n%s", p.value, p.stack)
+}
+
+// Unwrap exposes a panic value that is itself an error.
+func (p *panicError) Unwrap() error {
+	err, _ := p.value.(error)
+	return err
 }
 
 // decodeAndServe decodes one encoded request, a whole message or one batch

@@ -145,6 +145,19 @@
 // answered with a single Invalid Request error and no handler runs. The
 // default, 0, means no limit.
 //
+// Server.SetBatchMode chooses how a batch's elements run: BatchSequential,
+// the default, serves them one at a time; BatchConcurrent serves up to
+// runtime.GOMAXPROCS(0) at once. Responses keep the batch's order either way.
+// A handler panic under BatchConcurrent is re-raised on the goroutine that
+// called ServeMessage.
+//
+// # Concurrency
+//
+// A Server is safe for concurrent use once its methods are registered.
+// Overlapping ServeMessage calls, such as two HTTP requests, and the elements
+// of a batch under BatchConcurrent run handlers, middleware, and the
+// ErrorHandler at the same time, so these must be safe for concurrent use.
+//
 // # Not included
 //
 // Client-side batching: Sender is a single request/response seam.
