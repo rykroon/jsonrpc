@@ -3,7 +3,7 @@ package jsonrpchttp
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,10 +11,12 @@ import (
 	"github.com/rykroon/jsonrpc"
 )
 
-// Sender is a jsonrpc.Sender over HTTP: each Send POSTs the Request to URL and
-// decodes one Response from the reply; notifications return a zero Response.
-// For custom headers or authentication, give Client a Transport that adds
-// them, or wrap this Sender in a jsonrpc.SenderFunc.
+var _ jsonrpc.Sender = (*Sender)(nil)
+
+// Sender is a jsonrpc.Sender over HTTP: each Send POSTs the encoded message to
+// URL and returns the reply body, or nil for 204 No Content. The jsonrpc.Client
+// decodes the reply. For custom headers or authentication, give Client a
+// Transport that adds them, or wrap this Sender in a jsonrpc.SenderFunc.
 type Sender struct {
 	// URL is the JSON-RPC endpoint. Required.
 	URL string
@@ -25,15 +27,10 @@ type Sender struct {
 }
 
 // Send implements jsonrpc.Sender.
-func (s *Sender) Send(ctx context.Context, req jsonrpc.Request) (jsonrpc.Response, error) {
-	body, err := json.Marshal(req)
+func (s *Sender) Send(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(msg))
 	if err != nil {
-		return jsonrpc.Response{}, fmt.Errorf("jsonrpchttp: marshal request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
-	if err != nil {
-		return jsonrpc.Response{}, err
+		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
@@ -45,7 +42,7 @@ func (s *Sender) Send(ctx context.Context, req jsonrpc.Request) (jsonrpc.Respons
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return jsonrpc.Response{}, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
@@ -53,27 +50,17 @@ func (s *Sender) Send(ctx context.Context, req jsonrpc.Request) (jsonrpc.Respons
 	// response; surface it as a transport error, not a decode failure.
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		io.Copy(io.Discard, resp.Body)
-		return jsonrpc.Response{}, fmt.Errorf("jsonrpchttp: unexpected HTTP status %s", resp.Status)
-	}
-
-	if req.IsNotification() {
-		io.Copy(io.Discard, resp.Body)
-		return jsonrpc.Response{}, nil
+		return nil, fmt.Errorf("jsonrpchttp: unexpected HTTP status %s", resp.Status)
 	}
 
 	if resp.StatusCode == http.StatusNoContent {
-		return jsonrpc.Response{}, nil
+		return nil, nil
 	}
 
 	// Read the body fully so the underlying connection can be reused.
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return jsonrpc.Response{}, fmt.Errorf("jsonrpchttp: read response: %w", err)
+		return nil, fmt.Errorf("jsonrpchttp: read response: %w", err)
 	}
-	var rpcResp jsonrpc.Response
-	err = json.Unmarshal(data, &rpcResp)
-	if err != nil {
-		return jsonrpc.Response{}, fmt.Errorf("jsonrpchttp: %w", err)
-	}
-	return rpcResp, nil
+	return data, nil
 }

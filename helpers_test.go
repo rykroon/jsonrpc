@@ -96,3 +96,36 @@ var tempMarshaler = json.MarshalToFunc(func(e *jsontext.Encoder, v temperature) 
 func echoTemp(_ context.Context, p tempParams) (tempResult, error) {
 	return tempResult{T: p.T}, nil
 }
+
+// spySender decodes each message into a Request for seen, then serves it on s.
+func spySender(t *testing.T, s *Server, seen func(Request)) Sender {
+	t.Helper()
+	return SenderFunc(func(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
+		var req Request
+		require.NoError(t, json.Unmarshal(msg, &req))
+		seen(req)
+		return s.ServeMessage(ctx, msg)
+	})
+}
+
+// replySender answers every message with resp, encoded.
+func replySender(t *testing.T, resp Response) Sender {
+	t.Helper()
+	reply, err := json.Marshal(resp)
+	require.NoError(t, err)
+	return rawSender(string(reply), nil)
+}
+
+// rawSender answers every message with reply, counting sends in sent if
+// non-nil. An empty reply means no response.
+func rawSender(reply string, sent *int) Sender {
+	return SenderFunc(func(context.Context, jsontext.Value) (jsontext.Value, error) {
+		if sent != nil {
+			*sent++
+		}
+		if reply == "" {
+			return nil, nil
+		}
+		return jsontext.Value(reply), nil
+	})
+}

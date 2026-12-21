@@ -24,6 +24,26 @@ version is 0, minor releases may carry breaking changes.
 
 ### Changed
 
+- **`Sender` now moves bytes.** The Client encodes every request and decodes
+  and checks every reply, so a transport no longer touches the envelope:
+
+  ```go
+  // Before
+  Send(ctx context.Context, req Request) (Response, error)
+  // After
+  Send(ctx context.Context, msg jsontext.Value) (jsontext.Value, error)
+  ```
+
+  `SenderFunc` changes the same way, and `Server.Sender()` is now
+  `SenderFunc(s.ServeMessage)`, so in-process calls take the real wire path,
+  batch limit included. A nil or empty reply means no response. A reply to a
+  notification is ignored, so `Client.Send` always returns the zero
+  `Response` for one.
+
+  To migrate a custom Sender, drop its marshaling and decoding: send `msg` as
+  given and return the raw reply (nil for no response). Wrapping
+  `Server.Sender()` or `jsonrpchttp.Sender` still works; a wrapper that
+  inspected the `Request` must now `json.Unmarshal` the message into one.
 - **Batches are capped at 100 elements by default.** v0.7.0 accepted a batch
   of any size; a larger one is now answered with a single Invalid Request
   error. Call `SetMaxBatchSize(0)` before registering methods to restore the

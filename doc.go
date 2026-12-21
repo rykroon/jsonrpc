@@ -50,8 +50,10 @@
 //
 // # Client
 //
-// Client wraps a Sender, which round-trips a Request to a Response over some
-// transport: Server.Sender in-process, jsonrpchttp over HTTP, or your own.
+// Client wraps a Sender, which moves one encoded message over some transport
+// and returns the reply's bytes: Server.Sender in-process, jsonrpchttp over
+// HTTP, or your own. The Client encodes every request and decodes and checks
+// every reply, so a transport never touches the envelope.
 //
 //   - Client.Call marshals params, sends, and decodes the result.
 //   - Client.Notify sends a notification and expects no response.
@@ -75,7 +77,8 @@
 // Client.Notify marshal and the result Call decodes. It mirrors
 // Server.SetOptions, so a wire form a server installs is one a client can
 // speak. It must be called before either, and Client.Send is outside it: the
-// Request is already built, and the envelope is the Sender's to encode.
+// Request is already built, and the envelope's form is fixed by the spec, so
+// the Client encodes and decodes it its own way and ignores the options.
 //
 // # Server
 //
@@ -161,5 +164,5 @@
 //
 // # Not included
 //
-// Client-side batching: Sender is a single request/response seam.
+// Client-side batching: the Client sends one request at a time.
 package jsonrpc

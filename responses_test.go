@@ -153,8 +153,8 @@ func TestResponseUnmarshalJSONFromReplacesPriorMembers(t *testing.T) {
 	require.Zero(t, resp)
 }
 
-// jsonrpchttp's Sender decodes with encoding/json v1, implemented over v2 in
-// Go 1.27, so the checks apply there too.
+// encoding/json v1 is implemented over v2 in Go 1.27, so a caller decoding a
+// Response with v1 gets the checks too.
 func TestResponseUnmarshalJSONFromUnderJSONV1(t *testing.T) {
 	var resp Response
 	err := jsonv1.Unmarshal([]byte(`{"jsonrpc":"2.0","id":1}`), &resp)

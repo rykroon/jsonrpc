@@ -225,3 +225,34 @@ func TestSenderNoContentForCallIsInvalidResponse(t *testing.T) {
 	err := client.Call(context.Background(), "addOne", nil, nil)
 	require.ErrorIs(t, err, jsonrpc.ErrInvalidResponse)
 }
+
+// Sender moves bytes: it returns the reply body as-is, and nil on 204.
+func TestSenderReturnsRawBody(t *testing.T) {
+	ts, _ := newTestHTTP(t)
+	sender := &jsonrpchttp.Sender{URL: ts.URL}
+
+	reply, err := sender.Send(context.Background(),
+		jsontext.Value(`{"jsonrpc":"2.0","method":"addOne","params":{"n":1},"id":1}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"jsonrpc":"2.0","result":2,"id":1}`, string(reply))
+
+	reply, err = sender.Send(context.Background(),
+		jsontext.Value(`{"jsonrpc":"2.0","method":"addOne","params":{"n":1}}`))
+	require.NoError(t, err)
+	assert.Nil(t, reply)
+}
+
+func TestSenderSendsBatch(t *testing.T) {
+	ts, _ := newTestHTTP(t)
+	sender := &jsonrpchttp.Sender{URL: ts.URL}
+
+	reply, err := sender.Send(context.Background(), jsontext.Value(
+		`[{"jsonrpc":"2.0","method":"addOne","params":{"n":1},"id":1},
+		  {"jsonrpc":"2.0","method":"addOne","params":{"n":10},"id":2}]`))
+	require.NoError(t, err)
+	resps, err := jsonrpc.DecodeResponses(reply)
+	require.NoError(t, err)
+	require.Len(t, resps, 2)
+	assert.JSONEq(t, "2", string(resps[0].Result()))
+	assert.JSONEq(t, "11", string(resps[1].Result()))
+}

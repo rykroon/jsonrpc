@@ -206,10 +206,7 @@ func TestNewParamsRequiresStructured(t *testing.T) {
 
 	t.Run("Call and Notify report it before sending", func(t *testing.T) {
 		var sent int
-		c := NewClient(SenderFunc(func(context.Context, Request) (Response, error) {
-			sent++
-			return Response{}, nil
-		}))
+		c := NewClient(rawSender("", &sent))
 		err := c.Call(context.Background(), "m", 5, nil)
 		require.ErrorContains(t, err, "params must be a JSON object or array")
 		require.ErrorContains(t, c.Notify(context.Background(), "m", 5), "params must be a JSON object or array")

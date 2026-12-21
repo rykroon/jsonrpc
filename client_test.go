@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"strconv"
 	"testing"
 
@@ -97,9 +98,8 @@ func TestClientCallServerError(t *testing.T) {
 func TestClientCallGeneratesUniqueIDs(t *testing.T) {
 	s := newTestServer(t)
 	var ids []string
-	c := NewClient(SenderFunc(func(ctx context.Context, req Request) (Response, error) {
+	c := NewClient(spySender(t, s, func(req Request) {
 		ids = append(ids, req.ID().String())
-		return s.Serve(ctx, req), nil
 	}))
 
 	err := c.Call(context.Background(), "add", addParams{}, nil)
@@ -112,9 +112,8 @@ func TestClientCallGeneratesUniqueIDs(t *testing.T) {
 func TestClientSetIDGenerator(t *testing.T) {
 	s := newTestServer(t)
 	var sent []ID
-	c := NewClient(SenderFunc(func(ctx context.Context, req Request) (Response, error) {
+	c := NewClient(spySender(t, s, func(req Request) {
 		sent = append(sent, req.ID())
-		return s.Serve(ctx, req), nil
 	}))
 	n := 0
 	c.SetIDGenerator(func() ID {
@@ -134,9 +133,8 @@ func TestClientSetIDGenerator(t *testing.T) {
 func TestClientSetIDGeneratorNilRestoresCounter(t *testing.T) {
 	s := newTestServer(t)
 	var sent ID
-	c := NewClient(SenderFunc(func(ctx context.Context, req Request) (Response, error) {
+	c := NewClient(spySender(t, s, func(req Request) {
 		sent = req.ID()
-		return s.Serve(ctx, req), nil
 	}))
 	c.SetIDGenerator(func() ID { return StringID("x") })
 	c.SetIDGenerator(nil)
@@ -160,24 +158,20 @@ func TestClientSetIDGeneratorRejectsInvalidIDs(t *testing.T) {
 		"exponent":   {decoded(`1e3`), "returned 1e3"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			sent := false
-			c := NewClient(SenderFunc(func(context.Context, Request) (Response, error) {
-				sent = true
-				return Response{}, nil
-			}))
+			sent := 0
+			c := NewClient(rawSender("", &sent))
 			c.SetIDGenerator(func() ID { return tc.id })
 			err := c.Call(context.Background(), "add", nil, nil)
 			require.ErrorContains(t, err, tc.want)
-			require.False(t, sent)
+			require.Zero(t, sent)
 		})
 	}
 
 	// Negative integers are fine.
 	s := newTestServer(t)
 	var sent ID
-	c := NewClient(SenderFunc(func(ctx context.Context, req Request) (Response, error) {
+	c := NewClient(spySender(t, s, func(req Request) {
 		sent = req.ID()
-		return s.Serve(ctx, req), nil
 	}))
 	c.SetIDGenerator(func() ID { return IntID(-7) })
 	require.NoError(t, c.Call(context.Background(), "add", addParams{}, nil))
@@ -206,9 +200,7 @@ func TestClientNotify(t *testing.T) {
 
 // A transport that hands back no response to a call breaks the protocol.
 func TestClientCallRejectsNoResponse(t *testing.T) {
-	c := NewClient(SenderFunc(func(context.Context, Request) (Response, error) {
-		return Response{}, nil
-	}))
+	c := NewClient(rawSender("", nil))
 	err := c.Call(context.Background(), "add", nil, nil)
 	require.ErrorIs(t, err, ErrInvalidResponse)
 	require.ErrorContains(t, err, `no response for call "add"`)
@@ -217,9 +209,7 @@ func TestClientCallRejectsNoResponse(t *testing.T) {
 // Call must not decode another request's response as its own.
 func TestClientCallChecksResponseID(t *testing.T) {
 	respond := func(resp Response) *Client {
-		return NewClient(SenderFunc(func(context.Context, Request) (Response, error) {
-			return resp, nil
-		}))
+		return NewClient(replySender(t, resp))
 	}
 
 	t.Run("a mismatched success is rejected undecoded", func(t *testing.T) {
@@ -259,9 +249,8 @@ func TestClientCallChecksResponseID(t *testing.T) {
 func TestSendPropagatesCallerID(t *testing.T) {
 	s := newTestServer(t)
 	var seen ID
-	c := NewClient(SenderFunc(func(ctx context.Context, req Request) (Response, error) {
+	c := NewClient(spySender(t, s, func(req Request) {
 		seen = req.ID()
-		return s.Serve(ctx, req), nil
 	}))
 
 	req := NewRequest("add", mustParams(t, addParams{A: 1, B: 2}), StringID("req-abc"))
@@ -341,7 +330,7 @@ func TestClientSetOptionsPanicsAfterUse(t *testing.T) {
 		require.Panics(t, func() { c.SetOptions(tempOptions) })
 	})
 
-	t.Run("Send marshals nothing, so it leaves the options open", func(t *testing.T) {
+	t.Run("Send applies no options, so it leaves them open", func(t *testing.T) {
 		c := newIdleClient()
 		_, err := c.Send(context.Background(), NewRequest("echo", Params{}, IntID(1)))
 		require.NoError(t, err)
@@ -350,12 +339,71 @@ func TestClientSetOptionsPanicsAfterUse(t *testing.T) {
 }
 
 func TestClientRefusesEmptyMethod(t *testing.T) {
-	sent := false
-	c := NewClient(SenderFunc(func(context.Context, Request) (Response, error) {
-		sent = true
-		return Response{}, nil
-	}))
+	sent := 0
+	c := NewClient(rawSender("", &sent))
 	require.Error(t, c.Call(context.Background(), "", nil, nil))
 	require.Error(t, c.Notify(context.Background(), "", nil))
-	require.False(t, sent)
+	require.Zero(t, sent)
+}
+
+// The Client encodes the envelope; the Sender sees only bytes.
+func TestClientEncodesEnvelope(t *testing.T) {
+	var msgs []string
+	c := NewClient(SenderFunc(func(_ context.Context, msg jsontext.Value) (jsontext.Value, error) {
+		msgs = append(msgs, string(msg))
+		return jsontext.Value(`{"jsonrpc":"2.0","result":null,"id":1}`), nil
+	}))
+
+	require.NoError(t, c.Call(context.Background(), "add", addParams{A: 1, B: 2}, nil))
+	require.NoError(t, c.Notify(context.Background(), "ping", nil))
+	require.Equal(t, []string{
+		`{"jsonrpc":"2.0","method":"add","params":{"a":1,"b":2},"id":1}`,
+		`{"jsonrpc":"2.0","method":"ping"}`,
+	}, msgs)
+}
+
+// The spec forbids replying to a notification; a reply anyway is ignored.
+func TestClientIgnoresReplyToNotification(t *testing.T) {
+	c := NewClient(rawSender(`<html>not json</html>`, nil))
+	require.NoError(t, c.Notify(context.Background(), "ping", nil))
+
+	resp, err := c.Send(context.Background(), NewNotification("ping", Params{}))
+	require.NoError(t, err)
+	require.True(t, resp.IsZero())
+}
+
+func TestClientSendEmptyReplyIsZero(t *testing.T) {
+	c := NewClient(rawSender("", nil))
+	resp, err := c.Send(context.Background(), NewRequest("add", Params{}, IntID(1)))
+	require.NoError(t, err)
+	require.True(t, resp.IsZero())
+}
+
+// A reply that is not JSON stays a syntax error; valid JSON that is not one
+// response wraps ErrInvalidResponse.
+func TestClientClassifiesBadReplies(t *testing.T) {
+	err := NewClient(rawSender(`{"jsonrpc":`, nil)).Call(context.Background(), "add", nil, nil)
+	require.NotErrorIs(t, err, ErrInvalidResponse)
+	_, isSyntax := errors.AsType[*jsontext.SyntacticError](err)
+	require.True(t, isSyntax, "%v", err)
+
+	for _, reply := range []string{
+		`[{"jsonrpc":"2.0","result":1,"id":1}]`,
+		`"hello"`,
+		`{"jsonrpc":"2.0","id":1}`,
+	} {
+		err := NewClient(rawSender(reply, nil)).Call(context.Background(), "add", nil, nil)
+		require.ErrorIs(t, err, ErrInvalidResponse, "reply %s", reply)
+	}
+}
+
+func TestClientSendPassesThroughSenderError(t *testing.T) {
+	boom := errors.New("connection reset")
+	c := NewClient(SenderFunc(func(context.Context, jsontext.Value) (jsontext.Value, error) {
+		return nil, boom
+	}))
+	_, err := c.Send(context.Background(), NewRequest("add", Params{}, IntID(1)))
+	require.Same(t, boom, err)
+	require.Same(t, boom, c.Call(context.Background(), "add", nil, nil))
+	require.Same(t, boom, c.Notify(context.Background(), "add", nil))
 }

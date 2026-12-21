@@ -2,6 +2,7 @@ package jsonrpc
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -9,34 +10,32 @@ import (
 	"sync/atomic"
 )
 
-// Sender round-trips a Request to a Response across a transport. The error
-// return is for transport failures and for replies that cannot be decoded:
-// malformed JSON as a syntax error, and anything else that is not a response
-// wrapping ErrInvalidResponse, which decoding into a Response does for you.
-// Errors reported by the server appear in Response.Error. For notifications
-// the Response is ignored and should be zero.
+// Sender round-trips one encoded JSON-RPC message, a request or a batch, over
+// a transport and returns the reply's bytes. A nil or empty reply means no
+// response, as for a notification. The error is for transport failures only;
+// the Client decodes and checks the reply. Send must not modify msg or keep it
+// after returning.
 type Sender interface {
-	Send(ctx context.Context, req Request) (Response, error)
+	Send(ctx context.Context, msg jsontext.Value) (jsontext.Value, error)
 }
 
 // SenderFunc adapts a plain function into a Sender, mirroring net/http's
 // Handler / HandlerFunc.
-type SenderFunc func(ctx context.Context, req Request) (Response, error)
+type SenderFunc func(ctx context.Context, msg jsontext.Value) (jsontext.Value, error)
 
-func (f SenderFunc) Send(ctx context.Context, req Request) (Response, error) {
-	return f(ctx, req)
+func (f SenderFunc) Send(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
+	return f(ctx, msg)
 }
 
-// Sender returns a Sender that dispatches directly to s, for a client and
-// server in the same process. Its error is always nil.
+// Sender returns a Sender that dispatches directly to s.ServeMessage, for a
+// client and server in the same process.
 func (s *Server) Sender() Sender {
-	return SenderFunc(func(ctx context.Context, req Request) (Response, error) {
-		return s.Serve(ctx, req), nil
-	})
+	return SenderFunc(s.ServeMessage)
 }
 
-// Client wraps a Sender. Call and Notify marshal params, generate ids, and
-// decode results; Send is the escape hatch for pre-built Request values.
+// Client wraps a Sender. It encodes every request and decodes every reply;
+// Call and Notify also marshal params, generate ids, and decode results. Send
+// is the escape hatch for pre-built Request values.
 type Client struct {
 	sender Sender
 
@@ -128,7 +127,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	if err != nil {
 		return err
 	}
-	resp, err := c.sender.Send(ctx, NewRequest(method, p, id))
+	resp, err := c.roundTrip(ctx, NewRequest(method, p, id))
 	if err != nil {
 		return err
 	}
@@ -159,13 +158,38 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.sender.Send(ctx, NewNotification(method, p))
+	_, err = c.roundTrip(ctx, NewNotification(method, p))
 	return err
 }
 
-// Send round-trips req via the underlying Sender. Server-reported errors appear
-// in Response.Error, not in the error return; for a notification the Sender's
-// response is returned as-is (typically zero).
+// Send encodes req, sends it via the Sender, and decodes the reply.
+// Server-reported errors appear in Response.Error, not in the error return. A
+// notification gets the zero Response, as does a call the transport returned
+// no reply for.
 func (c *Client) Send(ctx context.Context, req Request) (Response, error) {
-	return c.sender.Send(ctx, req)
+	return c.roundTrip(ctx, req)
+}
+
+// roundTrip encodes req, sends it, and decodes the reply. The envelope's form
+// is fixed, so no client options apply. A notification's reply is ignored; an
+// empty reply is the zero Response. Malformed JSON is a syntax error; any
+// other reply that is not one response wraps ErrInvalidResponse.
+func (c *Client) roundTrip(ctx context.Context, req Request) (Response, error) {
+	msg, err := json.Marshal(req)
+	if err != nil {
+		return Response{}, fmt.Errorf("jsonrpc: encode request: %w", err)
+	}
+	reply, err := c.sender.Send(ctx, msg)
+	if err != nil {
+		return Response{}, err
+	}
+	// The spec forbids replying to a notification; a reply anyway is ignored.
+	if req.IsNotification() || len(reply) == 0 {
+		return Response{}, nil
+	}
+	var resp Response
+	if err := json.Unmarshal(reply, &resp); err != nil {
+		return Response{}, err
+	}
+	return resp, nil
 }

@@ -108,8 +108,8 @@ c.Call(ctx, "epoch", nil, &at) // decodes the Unix seconds the server sent
 ```
 
 It must be called before the first `Call` or `Notify`. `Client.Send` is
-outside it — the `Request` is already built, and the envelope is the
-`Sender`'s to encode.
+outside it — the `Request` is already built, and the envelope's form is fixed
+by the spec, so the client encodes it its own way and ignores the options.
 
 ## Errors
 
@@ -176,8 +176,11 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   valid JSON but not a valid response wraps `ErrInvalidResponse`.
   `Client.SetIDGenerator` replaces the default counter with your own id
   scheme. `Client.Send` is the
-  low-level escape hatch, round-tripping a `Request` through a `Sender`
-  (in-process, HTTP, WebSocket, etc.).
+  low-level escape hatch: it encodes a `Request`, sends it through the
+  `Sender`, and decodes the reply. A `Sender` only moves bytes —
+  `Send(ctx, msg) (reply, err)`, the same shape as `Server.ServeMessage` — so
+  a transport (in-process, HTTP, WebSocket, etc.) never encodes or checks
+  the envelope itself.
 - `Server.SetErrorHandler` — one place to decide what every failure looks
   like on the wire: sanitize messages, remap codes, attach `Data`, log the
   cause. Also called for notification failures, which send no reply.
@@ -215,11 +218,11 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   one of `Result()` and `Error()` is set, and `ID()` is always present.
   `e, ok := resp.Error()` tells the two apart, and `DecodeResult` unmarshals a
   successful result into a target. The zero `Response` means no response
-  (`Serve` and `Sender` return it for a notification); check `IsZero()`.
+  (`Serve` and `Client.Send` return it for a notification); check `IsZero()`.
   `NewSuccessResponse` / `NewErrorResponse` normalize an empty result or id to
   JSON null, and it writes itself in canonical form with `MarshalJSONTo` and
   reads itself with `UnmarshalJSONFrom`, so any `json.Unmarshal` into one
-  checks the spec's invariants — what a `Sender` implementation reaches for.
+  checks the spec's invariants; the `Client` decodes every reply that way.
 - `DecodeResponses` — parse a batch reply off the wire, applying those same
   checks element by element.
 - `Server.ServeMessage` — byte-level entry point for transports that
@@ -230,12 +233,12 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   JSON schema validation with structured `Error.Data`), or give its own
   options. Params that do not fit `P` are reported as Invalid params;
   whether the values are *acceptable* is the handler's call.
-- `jsonrpchttp` subpackage — `http.Handler` and `Sender` for the common
-  single-request HTTP transport.
+- `jsonrpchttp` subpackage — `http.Handler` and `Sender` for the HTTP
+  transport. The `Sender` POSTs each message and returns the reply body.
 
 ## What it does not include
 
-- Client-side batching (`Sender` is a single request/response seam;
+- Client-side batching (the `Client` sends one request at a time;
   server-side batches are handled by `ServeMessage`).
 
 The seams are designed so additional transports can be built on top
