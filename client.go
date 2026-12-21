@@ -112,14 +112,9 @@ func newID(gen func() ID) (ID, error) {
 	return id, nil
 }
 
-// Call sends method with params (marshaled by NewParams) and decodes the reply
-// into result, unless result is nil. A server-reported error is returned as an
-// error carrying the Error; recover it with FromError. A reply that is not a
-// valid response to this call (no response, a different id, or not a response
-// object) wraps ErrInvalidResponse. Other errors are transport failures,
-// malformed JSON, an empty method, or a result that does not decode into
-// result. To know the ids Call sends, supply them with SetIDGenerator, or build
-// the Request yourself and use Send.
+// Call sends method with params and decodes the result into result, unless
+// result is nil. A server-reported error can be recovered with FromError; a
+// reply that does not answer this call wraps ErrInvalidResponse.
 func (c *Client) Call(ctx context.Context, method string, params any, result any) error {
 	opts, gen := c.config()
 	if method == "" {
