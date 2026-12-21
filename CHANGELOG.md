@@ -28,6 +28,11 @@ version is 0, minor releases may carry breaking changes.
   of any size; a larger one is now answered with a single Invalid Request
   error. Call `SetMaxBatchSize(0)` before registering methods to restore the
   old behaviour, or pass a higher limit.
+- **Typed handlers no longer pass through an `Error` raised while decoding
+  params.** This reverts the v0.7.0 change: any failure to decode params into
+  P, including an `Error` returned by P's unmarshaler, is Invalid params.
+  Unmarshalers should only check that params fit P; validate their values in
+  the handler or in middleware, which can return any `Error`.
 
 ## [v0.7.0] — 2026-11-21
 
