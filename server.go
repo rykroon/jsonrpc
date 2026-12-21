@@ -12,28 +12,25 @@ import (
 // Handler is a typed method: decoded params P in, result R or an error out.
 type Handler[P, R any] func(context.Context, P) (R, error)
 
-// RawHandler takes the request, its params still undecoded, and returns result
-// bytes or an error. The request has passed the server's checks: the version is
-// "2.0" and the method is registered. Dispatch and the response id come from
-// the request Serve received, so a Request a middleware passes to next changes
-// only what the handlers after it see. A nil result is sent as null; a result
-// that is not valid JSON is an error. Every error goes to the ErrorHandler.
+// RawHandler takes a request with its params undecoded and returns result bytes
+// or an error; the version and method are already checked. A nil result is
+// sent as null, invalid JSON is an error, and errors go to the ErrorHandler.
+// Middleware passing next a modified Request cannot change dispatch or the
+// response id. Must be safe for concurrent use.
 type RawHandler func(ctx context.Context, req Request) (jsontext.Value, error)
 
-// Middleware wraps a RawHandler. mw[0] is outermost.
+// Middleware wraps a RawHandler; mw[0] is outermost.
 type Middleware func(next RawHandler) RawHandler
 
-// ErrorHandler turns every error the server reports, from decoding, a handler,
-// or Serve itself, into the Error sent back. err may carry an Error (see
-// FromError). req
-// is zero when nothing could be decoded and may be partial after a failed
-// decode. It also runs for notifications, whose result is discarded, so the
-// failure can be logged.
+// ErrorHandler turns any error the server reports into the Error sent back.
+// req is zero if nothing decoded and may be partial after a failed decode. It
+// also runs for notifications, so failures can be logged. Must be safe for
+// concurrent use.
 type ErrorHandler func(ctx context.Context, req Request, err error) Error
 
-// DefaultErrorHandler sends an error carrying an Error verbatim and reports anything else as an
-// Internal error carrying its message. Servers that must not leak internals
-// install their own.
+// DefaultErrorHandler sends an Error carried by err as-is, and anything else as
+// an Internal error with err's message. Install your own to avoid leaking
+// internals.
 func DefaultErrorHandler(_ context.Context, _ Request, err error) Error {
 	if e, ok := FromError(err); ok {
 		return e
@@ -49,7 +46,29 @@ func chain(h RawHandler, mw []Middleware) RawHandler {
 	return h
 }
 
+// BatchMode selects how ServeMessage processes the elements of a batch.
+type BatchMode int
+
+const (
+	// BatchSequential serves one element at a time, in order. The default.
+	BatchSequential BatchMode = iota
+	// BatchConcurrent serves every request in its own goroutine, all at once;
+	// SetMaxBatchSize bounds how many.
+	BatchConcurrent
+)
+
+func (m BatchMode) String() string {
+	switch m {
+	case BatchSequential:
+		return "BatchSequential"
+	case BatchConcurrent:
+		return "BatchConcurrent"
+	}
+	return fmt.Sprintf("BatchMode(%d)", int(m))
+}
+
 // Server is a registry of JSON-RPC methods that dispatches requests to them.
+// It is safe for concurrent use once its methods are registered.
 type Server struct {
 	mu           sync.RWMutex
 	methods      map[string]RawHandler
@@ -60,12 +79,18 @@ type Server struct {
 	opts json.Options
 	// maxBatch caps the elements in one batch; 0 means no limit.
 	maxBatch int
+	// batchMode selects sequential or concurrent batch processing.
+	batchMode BatchMode
 }
+
+// DefaultMaxBatchSize is NewServer's batch size limit.
+const DefaultMaxBatchSize = 100
 
 func NewServer() *Server {
 	return &Server{
 		methods:      map[string]RawHandler{},
 		errorHandler: DefaultErrorHandler,
+		maxBatch:     DefaultMaxBatchSize,
 	}
 }
 
@@ -106,10 +131,9 @@ func (s *Server) SetErrorHandler(h ErrorHandler) {
 	s.errorHandler = h
 }
 
-// SetMaxBatchSize limits the number of elements in a batch; 0, the default,
-// means no limit. A larger batch is answered with one Invalid Request error,
-// like an empty batch, and no handler runs. Panics once any method is
-// registered, or on n < 0.
+// SetMaxBatchSize limits the elements in a batch (default DefaultMaxBatchSize;
+// 0 means no limit). A larger batch gets one Invalid Request error and no
+// handler runs. Panics once a method is registered, or on n < 0.
 func (s *Server) SetMaxBatchSize(n int) {
 	if n < 0 {
 		panic("jsonrpc: SetMaxBatchSize requires n >= 0")
@@ -120,6 +144,21 @@ func (s *Server) SetMaxBatchSize(n int) {
 		panic("jsonrpc: SetMaxBatchSize must be called before registering methods")
 	}
 	s.maxBatch = n
+}
+
+// SetBatchMode sets how batch elements run (default BatchSequential).
+// Responses keep the batch's order in either mode. Panics once a method is
+// registered, or on an unknown mode.
+func (s *Server) SetBatchMode(m BatchMode) {
+	if m != BatchSequential && m != BatchConcurrent {
+		panic(fmt.Sprintf("jsonrpc: SetBatchMode: unknown mode %v", m))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.methods) > 0 {
+		panic("jsonrpc: SetBatchMode must be called before registering methods")
+	}
+	s.batchMode = m
 }
 
 // handleError runs the ErrorHandler.
@@ -200,12 +239,13 @@ func (s *Server) Serve(ctx context.Context, req Request) Response {
 	return NewSuccessResponse(result, id)
 }
 
-// ServeMessage parses one JSON-RPC message, dispatches it, and returns the
-// response bytes; a notification yields (nil, nil). Batches are dispatched
-// element by element; one of only notifications yields (nil, nil), and an
-// empty one, or one over the SetMaxBatchSize limit, is an Invalid Request.
-// JSON-RPC errors are returned in-band; the error return is for response
-// marshaling failures.
+// ServeMessage decodes one message, a request or a batch, serves it, and
+// returns the response bytes, or nil if there is nothing to send (only
+// notifications). An empty or oversized batch is one Invalid Request. JSON-RPC
+// errors are returned in-band; the error return is for marshaling failures.
+//
+// Handler panics are not recovered. Under BatchConcurrent, a panic is
+// re-raised on the caller's goroutine once the other elements finish.
 func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontext.Value, error) {
 	if data.Kind() != '[' {
 		resp := s.decodeAndServe(ctx, data)
@@ -219,16 +259,65 @@ func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontex
 		// A batch-level failure has no request to blame and no id to echo.
 		return marshalResponse(NewErrorResponse(s.handleError(ctx, Request{}, err), ID{}))
 	}
-	responses := make([]Response, 0, len(elems))
-	for _, elem := range elems {
-		if resp := s.decodeAndServe(ctx, elem); !resp.IsZero() {
-			responses = append(responses, resp)
-		}
-	}
+	responses := s.serveBatch(ctx, elems)
 	if len(responses) == 0 {
 		return nil, nil // all notifications: no reply at all, not an empty array
 	}
 	return marshalResponse(responses)
+}
+
+// serveBatch serves each element under the server's BatchMode and returns the
+// non-zero responses in batch order.
+func (s *Server) serveBatch(ctx context.Context, elems []jsontext.Value) []Response {
+	s.mu.RLock()
+	mode := s.batchMode
+	s.mu.RUnlock()
+
+	results := make([]Response, len(elems))
+	if mode == BatchConcurrent && len(elems) > 1 {
+		s.serveConcurrent(ctx, elems, results)
+	} else {
+		for i, elem := range elems {
+			results[i] = s.decodeAndServe(ctx, elem)
+		}
+	}
+
+	responses := results[:0]
+	for _, resp := range results {
+		if !resp.IsZero() {
+			responses = append(responses, resp)
+		}
+	}
+	return responses
+}
+
+// serveConcurrent serves each element in its own goroutine. The first panic
+// value is re-raised after all finish, so it reaches the caller instead of
+// crashing the process.
+func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, results []Response) {
+	var (
+		wg       sync.WaitGroup
+		panicMu  sync.Mutex
+		panicked any
+	)
+	for i, elem := range elems {
+		wg.Go(func() {
+			defer func() {
+				if v := recover(); v != nil {
+					panicMu.Lock()
+					if panicked == nil {
+						panicked = v
+					}
+					panicMu.Unlock()
+				}
+			}()
+			results[i] = s.decodeAndServe(ctx, elem)
+		})
+	}
+	wg.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
 }
 
 // decodeAndServe decodes one encoded request, a whole message or one batch
@@ -243,10 +332,9 @@ func (s *Server) decodeAndServe(ctx context.Context, data jsontext.Value) Respon
 	return s.Serve(ctx, req)
 }
 
-// splitBatch splits a batch into its encoded elements. A failure of the batch
-// as a whole (malformed JSON, empty, over the limit) is an error carrying an
-// Error. The split tolerates duplicate names so a duplicate inside an element
-// is that element's error.
+// splitBatch splits a batch into its elements. A whole-batch failure
+// (malformed, empty, over the limit) is an error carrying an Error. Duplicate
+// names are allowed here so they fail per element.
 func (s *Server) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
 	var elems []jsontext.Value
 	if err := json.Unmarshal(data, &elems, jsontext.AllowDuplicateNames(true)); err != nil {
@@ -264,8 +352,7 @@ func (s *Server) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
 	return elems, nil
 }
 
-// decode reads one encoded request. The server's options are payload-only, so the
-// envelope always decodes its own way.
+// decode reads one request. Server options never apply to the envelope.
 func (s *Server) decode(data jsontext.Value, req *Request) error {
 	return json.Unmarshal(data, req)
 }

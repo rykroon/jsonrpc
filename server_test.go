@@ -6,7 +6,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -273,20 +279,43 @@ func TestBatchMaxSize(t *testing.T) {
 		require.Equal(t, CodeServerError, code)
 	})
 
-	t.Run("default is unlimited", func(t *testing.T) {
-		s := newTestServer(t)
-		elems := make([]string, 1000)
+	batchOf := func(n int) []byte {
+		elems := make([]string, n)
 		for i := range elems {
 			elems[i] = call(i + 1)
 		}
-		data := "[" + elems[0]
-		for _, e := range elems[1:] {
-			data += "," + e
-		}
-		data += "]"
-		out, err := s.ServeMessage(context.Background(), []byte(data))
+		return []byte("[" + strings.Join(elems, ",") + "]")
+	}
+
+	t.Run("default is DefaultMaxBatchSize", func(t *testing.T) {
+		// No SetMaxBatchSize call: NewServer's default applies.
+		s := NewServer()
+		calls := 0
+		s.Register("add", func(_ context.Context, p addParams) (addResult, error) {
+			calls++
+			return addResult{Sum: p.A + p.B}, nil
+		})
+
+		out, err := s.ServeMessage(context.Background(), batchOf(DefaultMaxBatchSize))
+		require.NoError(t, err)
+		require.Len(t, decodeResponses(t, out), DefaultMaxBatchSize)
+
+		calls = 0
+		out, err = s.ServeMessage(context.Background(), batchOf(DefaultMaxBatchSize+1))
+		require.NoError(t, err)
+		resp := decodeResponse(t, out)
+		require.True(t, resp.isError())
+		require.Equal(t, CodeInvalidRequest, resp.error.Code())
+		require.JSONEq(t, "null", resp.id.String())
+		require.Zero(t, calls, "no handler runs")
+	})
+
+	t.Run("zero means no limit", func(t *testing.T) {
+		s, calls := newLimited(t, 0)
+		out, err := s.ServeMessage(context.Background(), batchOf(1000))
 		require.NoError(t, err)
 		require.Len(t, decodeResponses(t, out), 1000)
+		require.Equal(t, 1000, *calls)
 	})
 
 	t.Run("negative panics", func(t *testing.T) {
@@ -1209,4 +1238,159 @@ func TestTypedParamsUnmarshalerError(t *testing.T) {
 		code, _, _ := decodeError(t, s, `{"jsonrpc":"2.0","method":"check","params":{"n":"x"},"id":1}`)
 		require.Equal(t, CodeInvalidParams, code)
 	})
+}
+
+func TestSetBatchModePanics(t *testing.T) {
+	t.Run("after register", func(t *testing.T) {
+		s := newTestServer(t)
+		require.Panics(t, func() { s.SetBatchMode(BatchConcurrent) })
+	})
+	t.Run("unknown mode", func(t *testing.T) {
+		require.Panics(t, func() { NewServer().SetBatchMode(BatchMode(99)) })
+	})
+}
+
+func TestBatchModeString(t *testing.T) {
+	require.Equal(t, "BatchSequential", BatchSequential.String())
+	require.Equal(t, "BatchConcurrent", BatchConcurrent.String())
+	require.Equal(t, "BatchMode(7)", BatchMode(7).String())
+}
+
+// newModeServer is newTestServer with the given batch mode.
+func newModeServer(t *testing.T, m BatchMode) *Server {
+	t.Helper()
+	s := NewServer()
+	s.SetBatchMode(m)
+	s.Register("add", func(_ context.Context, p addParams) (addResult, error) {
+		return addResult{Sum: p.A + p.B}, nil
+	})
+	return s
+}
+
+func TestBatchModesSameOutput(t *testing.T) {
+	cases := []struct {
+		name string
+		data string
+	}{
+		{"mixed calls and notifications", `[
+			{"jsonrpc":"2.0","method":"add","params":{"a":1,"b":2}},
+			{"jsonrpc":"2.0","method":"add","params":{"a":2,"b":3},"id":7}
+		]`},
+		{"all notifications", `[
+			{"jsonrpc":"2.0","method":"add","params":{"a":1,"b":2}},
+			{"jsonrpc":"2.0","method":"missing"}
+		]`},
+		{"mixed valid and invalid", `[
+			{"jsonrpc":"2.0","method":"add","params":{"a":1,"b":2},"id":"ok"},
+			"garbage",
+			{"jsonrpc":"2.0","method":"add","params":{"a":0,"b":0}},
+			{"jsonrpc":"1.0","method":"add","id":9},
+			{"jsonrpc":"2.0","method":"missing","id":10}
+		]`},
+		{"single element", `[{"jsonrpc":"2.0","method":"add","params":{"a":1,"b":1},"id":1}]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seq, err := newModeServer(t, BatchSequential).ServeMessage(context.Background(), []byte(tc.data))
+			require.NoError(t, err)
+			con, err := newModeServer(t, BatchConcurrent).ServeMessage(context.Background(), []byte(tc.data))
+			require.NoError(t, err)
+			require.Equal(t, string(seq), string(con))
+		})
+	}
+}
+
+func TestBatchConcurrentUncapped(t *testing.T) {
+	// One P, yet every element must be in flight at once for any to finish.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const n = 8
+
+	var arrived sync.WaitGroup
+	arrived.Add(n)
+	s := NewServer()
+	s.SetBatchMode(BatchConcurrent)
+	s.Register("wait", func(ctx context.Context, _ struct{}) (bool, error) {
+		arrived.Done()
+		done := make(chan struct{})
+		go func() { arrived.Wait(); close(done) }()
+		select {
+		case <-done:
+			return true, nil
+		case <-time.After(5 * time.Second):
+			return false, errors.New("elements did not all run at once")
+		}
+	})
+	var b strings.Builder
+	b.WriteString("[")
+	for i := range n {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"jsonrpc":"2.0","method":"wait","id":%d}`, i)
+	}
+	b.WriteString("]")
+	out, err := s.ServeMessage(context.Background(), []byte(b.String()))
+	require.NoError(t, err)
+	resps := decodeResponses(t, out)
+	require.Len(t, resps, n)
+	for _, r := range resps {
+		require.False(t, r.isError(), "%v", r.error)
+	}
+}
+
+func TestBatchConcurrentPreservesOrder(t *testing.T) {
+	s := NewServer()
+	s.SetBatchMode(BatchConcurrent)
+	s.Register("sleep", func(_ context.Context, ms []int) (int, error) {
+		time.Sleep(time.Duration(ms[0]) * time.Millisecond)
+		return ms[0], nil
+	})
+	var b strings.Builder
+	b.WriteString("[")
+	const n = 8
+	for i := range n {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		// Later elements sleep less, so they finish first.
+		fmt.Fprintf(&b, `{"jsonrpc":"2.0","method":"sleep","params":[%d],"id":%d}`, (n-i)*5, i)
+	}
+	b.WriteString("]")
+	out, err := s.ServeMessage(context.Background(), []byte(b.String()))
+	require.NoError(t, err)
+	resps := decodeResponses(t, out)
+	require.Len(t, resps, n)
+	for i, r := range resps {
+		require.JSONEq(t, strconv.Itoa(i), r.id.String())
+	}
+}
+
+func TestBatchConcurrentPanicReachesCaller(t *testing.T) {
+	var served atomic.Int32
+	s := NewServer()
+	s.SetBatchMode(BatchConcurrent)
+	s.Register("ok", func(_ context.Context, _ struct{}) (bool, error) {
+		time.Sleep(10 * time.Millisecond)
+		served.Add(1)
+		return true, nil
+	})
+	sentinel := errors.New("sentinel")
+	s.Register("panic", func(_ context.Context, _ struct{}) (bool, error) {
+		panic(sentinel)
+	})
+	data := []byte(`[
+		{"jsonrpc":"2.0","method":"ok","id":1},
+		{"jsonrpc":"2.0","method":"panic","id":2},
+		{"jsonrpc":"2.0","method":"ok","id":3},
+		{"jsonrpc":"2.0","method":"ok","id":4}
+	]`)
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		s.ServeMessage(context.Background(), data)
+	}()
+	// The handler's own value, not a wrapper, as in sequential mode.
+	require.Same(t, sentinel, recovered)
+	require.Equal(t, int32(3), served.Load())
 }

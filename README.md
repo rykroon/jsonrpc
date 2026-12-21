@@ -188,7 +188,14 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   calling side.
 - `Server.SetMaxBatchSize` — cap the elements in one batch. A larger batch
   is answered with a single Invalid Request error and no handler runs.
-  Unlimited by default.
+  Defaults to `DefaultMaxBatchSize` (100); `SetMaxBatchSize(0)` removes the
+  limit.
+- `Server.SetBatchMode` — `BatchSequential` (default) serves a batch one
+  element at a time; `BatchConcurrent` serves every element in its own
+  goroutine, all at once, so the batch size limit bounds how many run.
+  Responses keep the batch's order, and a handler panic is re-raised on the
+  caller's goroutine. Handlers, middleware, and the ErrorHandler must be safe
+  for concurrent use, as they already had to be whenever requests overlap.
 - `NewRequest` / `NewNotification` — construct requests from a `Params` and
   an `ID`.
 - `Params` / `NewParams` — a request's params. `NewParams` requires an object
