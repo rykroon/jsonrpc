@@ -19,6 +19,25 @@ type Handler[P, R any] func(context.Context, P) (R, error)
 // response id. Must be safe for concurrent use.
 type RawHandler func(ctx context.Context, req Request) (jsontext.Value, error)
 
+// MessageServer serves one encoded JSON-RPC message, a request or a batch,
+// and returns the reply's bytes, or nil if there is nothing to send. It is the
+// server-side mirror of Sender: transports such as jsonrpchttp.Handler hand
+// each message they receive to one. *Server implements it; wrap one to add
+// message-level behaviour such as logging raw traffic.
+type MessageServer interface {
+	ServeMessage(ctx context.Context, msg jsontext.Value) (jsontext.Value, error)
+}
+
+// MessageServerFunc adapts a plain function into a MessageServer, mirroring
+// SenderFunc.
+type MessageServerFunc func(ctx context.Context, msg jsontext.Value) (jsontext.Value, error)
+
+func (f MessageServerFunc) ServeMessage(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
+	return f(ctx, msg)
+}
+
+var _ MessageServer = (*Server)(nil)
+
 // Middleware wraps a RawHandler; mw[0] is outermost.
 type Middleware func(next RawHandler) RawHandler
 

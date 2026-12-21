@@ -8,6 +8,12 @@ version is 0, minor releases may carry breaking changes.
 
 ### Added
 
+- **`MessageServer`** and **`MessageServerFunc`**: the one-method interface
+  `Server.ServeMessage` satisfies, the server-side mirror of `Sender`.
+  `jsonrpchttp.Handler.Server` now takes a `MessageServer`, so a `Server` can
+  be wrapped with message-level behaviour before it is mounted.
+  `Handler{Server: s}` compiles unchanged; only code that read the field back
+  as a `*jsonrpc.Server` must assert it.
 - **`Server.SetMaxBatchSize`** caps the elements in one batch. A larger batch
   is answered with a single Invalid Request error (null id, through the
   ErrorHandler) and no handler runs. The default is the new

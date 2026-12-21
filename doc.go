@@ -92,6 +92,12 @@
 //     raw bytes first, batches included, for transports like WebSocket or
 //     stdio; HTTP adapters that want parse failures as HTTP 400 call Serve.
 //
+// MessageServer is the one-method interface ServeMessage satisfies, the
+// server-side mirror of Sender. Transports such as jsonrpchttp.Handler take a
+// MessageServer, so a Server can be wrapped with message-level behaviour, such
+// as logging raw traffic, before it is mounted; MessageServerFunc adapts a
+// function.
+//
 // Params must be structured when present, so P is a struct or slice, never a
 // scalar. Omitted params yield the zero P without consulting any unmarshaler.
 //

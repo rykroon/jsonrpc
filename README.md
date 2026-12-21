@@ -228,6 +228,10 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
 - `Server.ServeMessage` — byte-level entry point for transports that
   work in raw messages (stdio, WebSocket, TCP stream). Handles batch
   messages (JSON arrays) per the spec.
+- `MessageServer` / `MessageServerFunc` — the one-method interface
+  `ServeMessage` satisfies, mirroring `Sender` on the server side. Transports
+  take one, so you can wrap a `Server` with message-level behaviour (logging
+  raw traffic, per-message metrics) before mounting it.
 - `Raw` — the typed pipeline as a free function. `Raw(fn, opts...)` turns a
   `Handler` into a `RawHandler` you can reuse, wrap in `Middleware` (e.g.
   JSON schema validation with structured `Error.Data`), or give its own
