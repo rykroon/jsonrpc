@@ -1390,10 +1390,7 @@ func TestBatchConcurrentPanicReachesCaller(t *testing.T) {
 		defer func() { recovered = recover() }()
 		s.ServeMessage(context.Background(), data)
 	}()
-	require.NotNil(t, recovered)
-	err, ok := recovered.(error)
-	require.True(t, ok)
-	require.ErrorIs(t, err, sentinel)
-	require.Contains(t, err.Error(), "goroutine") // the panicking goroutine's stack
+	// The handler's own value, not a wrapper, as in sequential mode.
+	require.Same(t, sentinel, recovered)
 	require.Equal(t, int32(3), served.Load())
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"runtime/debug"
 	"sync"
 )
 
@@ -292,22 +291,22 @@ func (s *Server) serveBatch(ctx context.Context, elems []jsontext.Value) []Respo
 	return responses
 }
 
-// serveConcurrent serves each element in its own goroutine. The first panic is
-// re-raised after all finish, so it reaches the caller instead of crashing the
-// process.
+// serveConcurrent serves each element in its own goroutine. The first panic
+// value is re-raised after all finish, so it reaches the caller instead of
+// crashing the process.
 func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, results []Response) {
 	var (
-		wg      sync.WaitGroup
-		panicMu sync.Mutex
-		pe      *panicError
+		wg       sync.WaitGroup
+		panicMu  sync.Mutex
+		panicked any
 	)
 	for i, elem := range elems {
 		wg.Go(func() {
 			defer func() {
 				if v := recover(); v != nil {
 					panicMu.Lock()
-					if pe == nil {
-						pe = &panicError{value: v, stack: debug.Stack()}
+					if panicked == nil {
+						panicked = v
 					}
 					panicMu.Unlock()
 				}
@@ -316,25 +315,9 @@ func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, re
 		})
 	}
 	wg.Wait()
-	if pe != nil {
-		panic(pe)
+	if panicked != nil {
+		panic(panicked)
 	}
-}
-
-// panicError carries a batch goroutine's panic, and its stack, to the caller.
-type panicError struct {
-	value any
-	stack []byte
-}
-
-func (p *panicError) Error() string {
-	return fmt.Sprintf("jsonrpc: batch handler panicked: %v\n\n%s", p.value, p.stack)
-}
-
-// Unwrap exposes a panic value that is itself an error.
-func (p *panicError) Unwrap() error {
-	err, _ := p.value.(error)
-	return err
 }
 
 // decodeAndServe decodes one encoded request, a whole message or one batch

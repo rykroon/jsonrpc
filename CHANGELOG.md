@@ -16,8 +16,9 @@ version is 0, minor releases may carry breaking changes.
   and **`BatchConcurrent`**, which serves every batch element in its own
   goroutine, all at once; the batch size limit bounds how many run.
   Responses keep the batch's order. A handler panic in a concurrent batch is
-  re-raised on the goroutine that called `ServeMessage`, wrapped with the
-  panicking goroutine's stack.
+  re-raised, with its original value, on the goroutine that called
+  `ServeMessage`. The stack trace then points at the batch code, not the
+  handler; recover in middleware to capture the handler's stack.
 - Doc comments now state that handlers, middleware, and the `ErrorHandler`
   must be safe for concurrent use.
 
