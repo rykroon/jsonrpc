@@ -11,32 +11,26 @@ import (
 	"sync/atomic"
 )
 
-// Sender round-trips one encoded JSON-RPC message, a request or a batch, over
-// a transport and returns the reply's bytes. A nil or empty reply means no
-// response, as for a notification. The error is for transport failures only;
-// the Client decodes and checks the reply. Send must not modify msg or keep it
-// after returning.
+// Sender sends an encoded message over a transport and returns the reply's
+// bytes; nil means no response. The error is for transport failures. Send must
+// not modify or retain msg.
 type Sender interface {
 	Send(ctx context.Context, msg jsontext.Value) (jsontext.Value, error)
 }
 
-// SenderFunc adapts a plain function into a Sender, mirroring net/http's
-// Handler / HandlerFunc.
+// SenderFunc adapts a function into a Sender.
 type SenderFunc func(ctx context.Context, msg jsontext.Value) (jsontext.Value, error)
 
 func (f SenderFunc) Send(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
 	return f(ctx, msg)
 }
 
-// Sender returns a Sender that dispatches directly to s.ServeMessage, for a
-// client and server in the same process.
+// Sender returns an in-process Sender that calls s.ServeMessage.
 func (s *Server) Sender() Sender {
 	return SenderFunc(s.ServeMessage)
 }
 
-// Client wraps a Sender. It encodes every request and decodes every reply;
-// Call and Notify also marshal params, generate ids, and decode results. Send
-// is the escape hatch for pre-built Request values.
+// Client encodes requests, sends them via a Sender, and decodes the replies.
 type Client struct {
 	sender Sender
 
@@ -50,17 +44,15 @@ func NewClient(sender Sender) *Client {
 	return &Client{sender: sender, idGen: counterIDs()}
 }
 
-// counterIDs returns a generator of the ids 1, 2, 3, ..., safe for concurrent
-// use.
+// counterIDs returns a concurrency-safe generator of 1, 2, 3, ...
 func counterIDs() func() ID {
 	var n atomic.Int64
 	return func() ID { return IntID(n.Add(1)) }
 }
 
-// SetOptions installs json/v2 options for the params Call and Notify marshal
-// and the result Call decodes, mirroring Server.SetOptions. Later calls replace
-// earlier ones. Panics once Call or Notify has run. Send is unaffected, as its
-// Request is already built.
+// SetOptions sets the json/v2 options Call and Notify use for params and
+// results, replacing earlier ones. Send ignores them. Panics once Call or
+// Notify has run.
 func (c *Client) SetOptions(opts ...json.Options) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -70,11 +62,9 @@ func (c *Client) SetOptions(opts ...json.Options) {
 	c.opts = json.JoinOptions(opts...)
 }
 
-// SetIDGenerator installs gen as the source of the ids Call sends, in place of
-// the default counter (1, 2, 3, ...). gen must be safe for concurrent use if
-// Call is, and should return a StringID or IntID that is unique among the
-// client's in-flight calls; Call fails on a zero, null, or fractional id. A nil
-// gen restores the counter. Panics once Call or Notify has run.
+// SetIDGenerator replaces the default counter (1, 2, 3, ...) that supplies
+// Call's ids; nil restores it. gen should return a unique StringID or IntID and
+// be safe for concurrent use. Panics once Call or Notify has run.
 func (c *Client) SetIDGenerator(gen func() ID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -96,8 +86,7 @@ func (c *Client) config() (json.Options, func() ID) {
 	return c.opts, c.idGen
 }
 
-// errEmptyMethod is what Call and Notify return rather than send a request
-// every server must reject.
+// errEmptyMethod: every server would reject an empty method.
 var errEmptyMethod = errors.New("jsonrpc: method must not be empty")
 
 // newID returns the next id from gen, checking it is one a client may send.
@@ -112,9 +101,9 @@ func newID(gen func() ID) (ID, error) {
 	return id, nil
 }
 
-// Call sends method with params and decodes the result into result, unless
-// result is nil. A server-reported error can be recovered with FromError; a
-// reply that does not answer this call wraps ErrInvalidResponse.
+// Call sends method with params and decodes the result into result, if
+// non-nil. A server error is recoverable with FromError; a reply that does not
+// answer this call wraps ErrInvalidResponse.
 func (c *Client) Call(ctx context.Context, method string, params any, result any) error {
 	opts, gen := c.config()
 	if method == "" {
@@ -128,7 +117,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	if err != nil {
 		return err
 	}
-	resp, err := c.roundTrip(ctx, NewRequest(method, p, id))
+	resp, err := c.Send(ctx, NewRequest(method, p, id))
 	if err != nil {
 		return err
 	}
@@ -147,9 +136,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	return resp.DecodeResult(result, opts)
 }
 
-// Notify sends a notification: the server dispatches method but produces no
-// response. The error reports an empty method, params that cannot be
-// marshaled, or a transport failure.
+// Notify sends a notification, which gets no response.
 func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	opts, _ := c.config()
 	if method == "" {
@@ -159,28 +146,18 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.roundTrip(ctx, NewNotification(method, p))
+	_, err = c.Send(ctx, NewNotification(method, p))
 	return err
 }
 
-// Send encodes req, sends it via the Sender, and decodes the reply.
-// Server-reported errors appear in Response.Error, not in the error return. A
-// notification gets the zero Response, as does a call the transport returned
-// no reply for.
+// Send sends a pre-built Request and returns the Response as is; server errors
+// are in Response.Error. A notification, or no reply, gives the zero Response.
 func (c *Client) Send(ctx context.Context, req Request) (Response, error) {
-	return c.roundTrip(ctx, req)
-}
-
-// roundTrip encodes req, sends it, and decodes the reply. The envelope's form
-// is fixed, so no client options apply. A notification's reply is ignored; an
-// empty reply is the zero Response. Malformed JSON is a syntax error; any
-// other reply that is not one response wraps ErrInvalidResponse.
-func (c *Client) roundTrip(ctx context.Context, req Request) (Response, error) {
 	reply, err := c.encodeAndSend(ctx, req)
 	if err != nil {
 		return Response{}, err
 	}
-	// The spec forbids replying to a notification; a reply anyway is ignored.
+	// Notifications get no reply; ignore one sent anyway.
 	if req.IsNotification() || len(reply) == 0 {
 		return Response{}, nil
 	}
@@ -191,17 +168,11 @@ func (c *Client) roundTrip(ctx context.Context, req Request) (Response, error) {
 	return resp, nil
 }
 
-// SendBatch encodes reqs as one batch, sends it via the Sender, and decodes
-// the reply; pass a RequestBatch as c.SendBatch(ctx, b...). Look responses up
-// with ResponseBatch.Get or DecodeResult. Like Send, it checks no methods or
-// id kinds and applies no client options, but it refuses an empty batch and
-// duplicate ids before sending.
-//
-// A batch of only notifications returns nil, as does an empty reply. A batch
-// the server rejects as a whole (over its size limit, say) is answered with a
-// single error response, returned as an error that FromError recovers. Any
-// other reply that is not an array of responses wraps ErrInvalidResponse, or
-// is a syntax error if it is not JSON.
+// SendBatch sends reqs as one batch; pass a RequestBatch as b... . It refuses
+// an empty batch or duplicate ids. Only notifications, or no reply, gives nil.
+// A batch the server rejects as a whole returns its error, recoverable with
+// FromError; a reply that is not an array of responses wraps
+// ErrInvalidResponse.
 func (c *Client) SendBatch(ctx context.Context, reqs ...Request) (ResponseBatch, error) {
 	if len(reqs) == 0 {
 		return nil, errors.New("jsonrpc: batch must not be empty")
@@ -223,15 +194,15 @@ func (c *Client) SendBatch(ctx context.Context, reqs ...Request) (ResponseBatch,
 	if err != nil {
 		return nil, err
 	}
-	// The spec forbids replying to only notifications; a reply anyway is ignored.
+	// Notifications get no reply; ignore one sent anyway.
 	if !calls || len(reply) == 0 {
 		return nil, nil
 	}
-	// Kind reads the first byte, so skip any leading whitespace.
+	// Kind reads only the first byte.
 	if jsontext.Value(bytes.TrimLeft(reply, " \t\r\n")).Kind() != '{' {
 		return DecodeResponses(reply)
 	}
-	// A batch rejected as a whole gets one error response, not an array.
+	// A batch rejected as a whole gets a single error response.
 	var resp Response
 	if err := json.Unmarshal(reply, &resp); err != nil {
 		return nil, err
