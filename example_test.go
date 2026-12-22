@@ -109,6 +109,45 @@ func ExampleClient_Send() {
 	// Output: hello world
 }
 
+// ExampleClient_SendBatch sends several requests in one message and looks
+// each response up by id.
+func ExampleClient_SendBatch() {
+	s := jsonrpc.NewServer()
+	s.Register("greet", greet)
+
+	c := jsonrpc.NewClient(s.Sender())
+
+	var b jsonrpc.RequestBatch
+	for i, name := range []string{"alice", "bob"} {
+		params, err := jsonrpc.NewParams(greetParams{Name: name})
+		if err != nil {
+			fmt.Println("bad params:", err)
+			return
+		}
+		b.AddRequest(jsonrpc.NewRequest("greet", params, jsonrpc.IntID(i+1)))
+	}
+	b.AddRequest(jsonrpc.NewRequest("missing", jsonrpc.Params{}, jsonrpc.IntID(3)))
+
+	rb, err := c.SendBatch(context.Background(), b...)
+	if err != nil {
+		fmt.Println("batch failed:", err)
+		return
+	}
+	for _, req := range b {
+		var greeting string
+		if err := rb.DecodeResult(req.ID(), &greeting); err != nil {
+			e, _ := jsonrpc.FromError(err)
+			fmt.Printf("%s: error %d\n", req.ID(), e.Code())
+			continue
+		}
+		fmt.Printf("%s: %s\n", req.ID(), greeting)
+	}
+	// Output:
+	// 1: hello alice
+	// 2: hello bob
+	// 3: error -32601
+}
+
 // ExampleMiddleware composes a cross-cutting concern with a typed handler. The
 // middleware sees the Request with its Params undecoded, so it never touches
 // the typed pipeline.

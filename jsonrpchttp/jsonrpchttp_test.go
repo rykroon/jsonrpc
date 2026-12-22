@@ -307,3 +307,31 @@ func TestHandlerWithFakeMessageServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"jsonrpc":"2.0","result":true,"id":1}`, string(body))
 }
+
+func TestClientSendBatchOverHTTP(t *testing.T) {
+	_, client := newTestHTTP(t)
+
+	params := func(n int) jsonrpc.Params {
+		p, err := jsonrpc.NewParams(addOneParams{N: n})
+		require.NoError(t, err)
+		return p
+	}
+	var b jsonrpc.RequestBatch
+	b.AddRequest(jsonrpc.NewRequest("addOne", params(1), jsonrpc.IntID(1)))
+	b.AddRequest(jsonrpc.NewRequest("addOne", params(10), jsonrpc.IntID(2)))
+
+	rb, err := client.SendBatch(context.Background(), b...)
+	require.NoError(t, err)
+	var one, two int
+	require.NoError(t, rb.DecodeResult(jsonrpc.IntID(1), &one))
+	require.NoError(t, rb.DecodeResult(jsonrpc.IntID(2), &two))
+	assert.Equal(t, 2, one)
+	assert.Equal(t, 11, two)
+
+	// Only notifications: the handler answers 204 and there is nothing to read.
+	rb, err = client.SendBatch(context.Background(),
+		jsonrpc.NewNotification("addOne", params(1)),
+		jsonrpc.NewNotification("addOne", params(2)))
+	require.NoError(t, err)
+	assert.Nil(t, rb)
+}

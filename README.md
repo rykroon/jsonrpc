@@ -181,6 +181,12 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   `Send(ctx, msg) (reply, err)`, the same shape as `Server.ServeMessage` — so
   a transport (in-process, HTTP, WebSocket, etc.) never encodes or checks
   the envelope itself.
+- `Client.SendBatch` / `RequestBatch` / `ResponseBatch` — send several
+  requests in one message. Collect them with `RequestBatch.AddRequest` and
+  pass `c.SendBatch(ctx, b...)`; look the replies up with
+  `ResponseBatch.Get(id)`, or `DecodeResult(id, &out)` to decode one the way
+  `Call` does. A batch the server rejects as a whole comes back as an error
+  `FromError` understands.
 - `Server.SetErrorHandler` — one place to decide what every failure looks
   like on the wire: sanitize messages, remap codes, attach `Data`, log the
   cause. Also called for notification failures, which send no reply.
@@ -223,8 +229,8 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   JSON null, and it writes itself in canonical form with `MarshalJSONTo` and
   reads itself with `UnmarshalJSONFrom`, so any `json.Unmarshal` into one
   checks the spec's invariants; the `Client` decodes every reply that way.
-- `DecodeResponses` — parse a batch reply off the wire, applying those same
-  checks element by element.
+- `DecodeResponses` — parse a batch reply off the wire into a
+  `ResponseBatch`, applying those same checks element by element.
 - `Server.ServeMessage` — byte-level entry point for transports that
   work in raw messages (stdio, WebSocket, TCP stream). Handles batch
   messages (JSON arrays) per the spec.
@@ -239,11 +245,6 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   whether the values are *acceptable* is the handler's call.
 - `jsonrpchttp` subpackage — `http.Handler` and `Sender` for the HTTP
   transport. The `Sender` POSTs each message and returns the reply body.
-
-## What it does not include
-
-- Client-side batching (the `Client` sends one request at a time;
-  server-side batches are handled by `ServeMessage`).
 
 The seams are designed so additional transports can be built on top
 without changes to the core package.

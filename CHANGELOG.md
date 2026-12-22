@@ -8,6 +8,13 @@ version is 0, minor releases may carry breaking changes.
 
 ### Added
 
+- **Client-side batching.** **`Client.SendBatch`** sends several requests in
+  one message. Collect them in a **`RequestBatch`** with `AddRequest` and pass
+  `c.SendBatch(ctx, b...)`. The reply is a **`ResponseBatch`**: `Get(id)`
+  finds a response, and `DecodeResult(id, &out, opts...)` decodes one as
+  `Call` would. An empty batch and duplicate ids are refused before sending,
+  and a batch the server rejects as a whole comes back as an error that
+  `FromError` recovers.
 - **`MessageServer`** and **`MessageServerFunc`**: the one-method interface
   `Server.ServeMessage` satisfies, the server-side mirror of `Sender`.
   `jsonrpchttp.Handler.Server` now takes a `MessageServer`, so a `Server` can
@@ -30,6 +37,8 @@ version is 0, minor releases may carry breaking changes.
 
 ### Changed
 
+- **`DecodeResponses` returns a `ResponseBatch`** instead of `[]Response`.
+  Code that assigns the result to a `[]Response` still compiles.
 - **`Sender` now moves bytes.** The Client encodes every request and decodes
   and checks every reply, so a transport no longer touches the envelope:
 

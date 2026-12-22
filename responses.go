@@ -229,7 +229,7 @@ func decodeResponseError(err error) error {
 // DecodeResponses parses a batch reply element by element, giving each
 // Response.UnmarshalJSONFrom's checks. A reply that is valid JSON but not an
 // array wraps ErrInvalidResponse.
-func DecodeResponses(data jsontext.Value) ([]Response, error) {
+func DecodeResponses(data jsontext.Value) (ResponseBatch, error) {
 	var elems []jsontext.Value
 	if err := json.Unmarshal(data, &elems); err != nil {
 		if isSyntaxError(err) {
@@ -237,7 +237,7 @@ func DecodeResponses(data jsontext.Value) ([]Response, error) {
 		}
 		return nil, invalidResponse("batch must be a JSON array: %w", err)
 	}
-	responses := make([]Response, 0, len(elems))
+	responses := make(ResponseBatch, 0, len(elems))
 	for i, elem := range elems {
 		var resp Response
 		if err := json.Unmarshal(elem, &resp); err != nil {

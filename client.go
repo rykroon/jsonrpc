@@ -1,6 +1,7 @@
 package jsonrpc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -175,11 +176,7 @@ func (c *Client) Send(ctx context.Context, req Request) (Response, error) {
 // empty reply is the zero Response. Malformed JSON is a syntax error; any
 // other reply that is not one response wraps ErrInvalidResponse.
 func (c *Client) roundTrip(ctx context.Context, req Request) (Response, error) {
-	msg, err := json.Marshal(req)
-	if err != nil {
-		return Response{}, fmt.Errorf("jsonrpc: encode request: %w", err)
-	}
-	reply, err := c.sender.Send(ctx, msg)
+	reply, err := c.encodeAndSend(ctx, req)
 	if err != nil {
 		return Response{}, err
 	}
@@ -192,4 +189,64 @@ func (c *Client) roundTrip(ctx context.Context, req Request) (Response, error) {
 		return Response{}, err
 	}
 	return resp, nil
+}
+
+// SendBatch encodes reqs as one batch, sends it via the Sender, and decodes
+// the reply; pass a RequestBatch as c.SendBatch(ctx, b...). Look responses up
+// with ResponseBatch.Get or DecodeResult. Like Send, it checks no methods or
+// id kinds and applies no client options, but it refuses an empty batch and
+// duplicate ids before sending.
+//
+// A batch of only notifications returns nil, as does an empty reply. A batch
+// the server rejects as a whole (over its size limit, say) is answered with a
+// single error response, returned as an error that FromError recovers. Any
+// other reply that is not an array of responses wraps ErrInvalidResponse, or
+// is a syntax error if it is not JSON.
+func (c *Client) SendBatch(ctx context.Context, reqs ...Request) (ResponseBatch, error) {
+	if len(reqs) == 0 {
+		return nil, errors.New("jsonrpc: batch must not be empty")
+	}
+	calls := false
+	seen := make(map[ID]bool, len(reqs))
+	for _, req := range reqs {
+		if req.IsNotification() {
+			continue
+		}
+		calls = true
+		if seen[req.ID()] {
+			return nil, fmt.Errorf("jsonrpc: duplicate id %s in batch", req.ID())
+		}
+		seen[req.ID()] = true
+	}
+
+	reply, err := c.encodeAndSend(ctx, reqs)
+	if err != nil {
+		return nil, err
+	}
+	// The spec forbids replying to only notifications; a reply anyway is ignored.
+	if !calls || len(reply) == 0 {
+		return nil, nil
+	}
+	// Kind reads the first byte, so skip any leading whitespace.
+	if jsontext.Value(bytes.TrimLeft(reply, " \t\r\n")).Kind() != '{' {
+		return DecodeResponses(reply)
+	}
+	// A batch rejected as a whole gets one error response, not an array.
+	var resp Response
+	if err := json.Unmarshal(reply, &resp); err != nil {
+		return nil, err
+	}
+	if rpcErr, isErr := resp.Error(); isErr {
+		return nil, rpcErr.Err()
+	}
+	return nil, invalidResponse("single response to a batch")
+}
+
+// encodeAndSend encodes v, a Request or a batch of them, and sends it.
+func (c *Client) encodeAndSend(ctx context.Context, v any) (jsontext.Value, error) {
+	msg, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("jsonrpc: encode request: %w", err)
+	}
+	return c.sender.Send(ctx, msg)
 }

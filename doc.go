@@ -59,6 +59,14 @@
 //   - Client.Notify sends a notification and expects no response.
 //   - Client.Send sends a Request you built with NewRequest or
 //     NewNotification, for full control, and returns the Response as is.
+//   - Client.SendBatch sends several such Requests as one batch.
+//
+// A RequestBatch collects Requests with AddRequest and is passed as
+// c.SendBatch(ctx, b...); the ids are yours to choose, and SendBatch refuses
+// duplicates. The reply is a ResponseBatch: Get finds a Response by id, and
+// DecodeResult decodes one as Call would, reporting a missing response or a
+// server error. A batch the server rejects as a whole, such as one over its
+// size limit, comes back as an error that FromError recovers.
 //
 // Client.SetIDGenerator replaces the default counter that numbers Call's
 // requests. Like SetOptions, it must be called before Call or Notify.
@@ -167,8 +175,4 @@
 // Overlapping ServeMessage calls, such as two HTTP requests, and the elements
 // of a batch under BatchConcurrent run handlers, middleware, and the
 // ErrorHandler at the same time, so these must be safe for concurrent use.
-//
-// # Not included
-//
-// Client-side batching: the Client sends one request at a time.
 package jsonrpc
