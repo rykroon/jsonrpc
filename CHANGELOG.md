@@ -21,8 +21,10 @@ version is 0, minor releases may carry breaking changes.
   be wrapped with message-level behaviour before it is mounted.
   `Handler{Server: s}` compiles unchanged; only code that read the field back
   as a `*jsonrpc.Server` must assert it.
-- **`ParamsError`** reports params that could not be decoded into a handler's
-  type. `Raw`, and so `Register`, returns it instead of an `Error` holding only
+- **`ParamsError`** reports params that do not fit what a method expects.
+  `Params.Decode`, `Map`, and `Slice` return it, so a `RawHandler` that returns
+  their error now answers Invalid params, not Internal error. `Raw`, and so
+  `Register`, returns it too, instead of an `Error` holding only
   the text, so middleware and an `ErrorHandler` can reach the underlying
   `*json.SemanticError` or `*jsontext.SyntacticError`.
 - **`Server.SetMaxBatchSize`** caps the elements in one batch. A larger batch

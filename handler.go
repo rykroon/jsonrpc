@@ -28,7 +28,7 @@ func Raw[P, R any](fn Handler[P, R], opts ...json.Options) RawHandler {
 	return func(ctx context.Context, params Params) (jsontext.Value, error) {
 		var p P
 		if err := params.Decode(&p, opts...); err != nil {
-			return nil, &ParamsError{Err: err}
+			return nil, err
 		}
 		r, err := fn(ctx, p)
 		if err != nil {

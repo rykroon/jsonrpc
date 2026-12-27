@@ -111,7 +111,8 @@
 // scalar. Omitted params yield the zero P without consulting any unmarshaler.
 //
 // The decode owns structural failure only: params that do not fit P are
-// a *ParamsError, sent as Invalid params by default. Whether the values are
+// a *ParamsError, sent as Invalid params by default. Params.Decode, Map, and
+// Slice return the same error, so a RawHandler can return it as is. Whether the values are
 // acceptable is the Handler's judgment, so validation lives there, not in
 // middleware that decodes twice.
 //

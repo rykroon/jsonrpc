@@ -66,18 +66,23 @@ func (p Params) Bytes() jsontext.Value {
 }
 
 // Decode unmarshals the params into into under opts. Absent params leave into
-// untouched, as typed handlers do.
+// untouched, as typed handlers do. A failure is a *ParamsError, so a RawHandler
+// can return it as is.
 func (p Params) Decode(into any, opts ...json.Options) error {
 	if p.IsZero() {
 		return nil
 	}
-	return json.Unmarshal(p.value, into, opts...)
+	if err := json.Unmarshal(p.value, into, opts...); err != nil {
+		return &ParamsError{Err: err}
+	}
+	return nil
 }
 
-// Map splits an object's members without decoding them.
+// Map splits an object's members without decoding them. Params that are not an
+// object are a *ParamsError.
 func (p Params) Map() (map[string]jsontext.Value, error) {
 	if !p.IsObject() {
-		return nil, errors.New("jsonrpc: params must be a JSON object")
+		return nil, &ParamsError{Err: errors.New("params must be a JSON object")}
 	}
 	m := map[string]jsontext.Value{}
 	if err := p.Decode(&m); err != nil {
@@ -86,10 +91,11 @@ func (p Params) Map() (map[string]jsontext.Value, error) {
 	return m, nil
 }
 
-// Slice splits an array's elements without decoding them.
+// Slice splits an array's elements without decoding them. Params that are not
+// an array are a *ParamsError.
 func (p Params) Slice() ([]jsontext.Value, error) {
 	if !p.IsArray() {
-		return nil, errors.New("jsonrpc: params must be a JSON array")
+		return nil, &ParamsError{Err: errors.New("params must be a JSON array")}
 	}
 	s := []jsontext.Value{}
 	if err := p.Decode(&s); err != nil {
