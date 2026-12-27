@@ -12,7 +12,7 @@
 // Response holds one of two shapes: exactly one of Result and Error is set,
 // and ID is always present. NewSuccessResponse and NewErrorResponse normalize
 // an empty result or id to JSON null. The zero Response means no response:
-// Server.Serve returns it for a notification, and IsZero detects it.
+// Server.ServeRequest returns it for a notification, and IsZero detects it.
 //
 // Response.Result and Error.Data are jsontext.Value because the spec leaves
 // their types open; both return copies, so the bytes a Response or Error holds
@@ -94,11 +94,11 @@
 //
 //   - Server.Register installs a Handler, func(context.Context, P) (R, error),
 //     under a method name. This is the normal way to write a method.
-//   - Server.RegisterRaw installs a RawHandler, which receives the Request
-//     with its Params undecoded.
+//   - Server.RegisterRaw installs a RawHandler, which receives its Params
+//     undecoded and returns the result's bytes.
 //   - Server.ServeMessage serves raw bytes, batches included, and turns every
 //     failure into an error response. Transports call this.
-//   - Server.Serve dispatches one decoded Request and returns its failure as a
+//   - Server.ServeRequest serves one decoded Request and returns its failure as a
 //     Go error, for callers that decode requests or shape errors themselves.
 //
 // MessageServer is the one-method interface ServeMessage satisfies, the
@@ -117,23 +117,35 @@
 //
 // # Server middleware
 //
-// Middleware, func(RawHandler) RawHandler, is passed per method or
-// server-wide via Server.Use. It works on the raw layer, so one middleware
-// serves typed and raw methods alike. It sees the whole Request, so
-// server-wide middleware can tell methods, ids, and notifications apart.
+// Middleware, func(RequestHandler) RequestHandler, is passed per method or
+// server-wide via Server.Use. A RequestHandler takes the whole Request and
+// returns a Response, so one middleware serves typed and raw methods alike and
+// can tell methods, ids, and notifications apart. Handlers see only their
+// params; middleware can pass them anything else through the context.
+//
+// Per-method middleware wraps only its method. Server-wide middleware wraps the
+// method lookup: it runs for unknown methods too, seeing the Method not found
+// error, and can reroute a call by passing next a Request with another method.
+// Invalid requests are rejected before any middleware runs.
+//
+// To replace a result, return NewSuccessResponse(result, req.ID()). The reply
+// always carries the id of the request the server received. Report a failure as
+// an error; an error Response returned with a nil error is sent as is, without
+// the ErrorHandler. Next returns a notification's Response like any other, and
+// the server drops it.
 //
 // Raw is Register's typed pipeline as a free function, so a pre-decode hook
-// such as schema validation is Middleware around Raw(fn).
+// such as schema validation is Middleware registered with it.
 //
 // # Server errors
 //
 // Handler and RawHandler return a plain error, which passes through middleware
-// and Server.Serve unconverted. Server.ServeMessage then hands every failure,
-// notifications included, to the ErrorHandler installed with
+// and Server.ServeRequest unconverted. Server.ServeMessage then hands every
+// failure, notifications included, to the ErrorHandler installed with
 // Server.SetErrorHandler, which decides the Error the client sees. It runs once
-// per failure, last, like an outermost middleware. A direct caller of Serve gets
-// the Go error instead and converts it itself. To report a specific Error from a
-// handler, return its Err:
+// per failure, last, like an outermost middleware. A direct caller of
+// ServeRequest gets the Go error instead and converts it itself. To report a
+// specific Error from a handler, return its Err:
 //
 //	return nil, jsonrpc.NewError(-32004, "user not found").Err()
 //

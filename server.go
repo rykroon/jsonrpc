@@ -10,9 +10,12 @@ import (
 // Server is a registry of JSON-RPC methods that dispatches requests to them.
 // It is safe for concurrent use once its methods are registered.
 type Server struct {
-	mu           sync.RWMutex
-	methods      map[string]RawHandler
-	middleware   []Middleware
+	mu sync.RWMutex
+	// methods holds each method wrapped in its own middleware.
+	methods    map[string]RequestHandler
+	middleware []Middleware
+	// handler is dispatch wrapped in middleware.
+	handler      RequestHandler
 	errorHandler ErrorHandler
 	// opts governs params and results, never the envelope. Nil means json/v2's
 	// defaults.
@@ -24,14 +27,18 @@ type Server struct {
 }
 
 func NewServer() *Server {
-	return &Server{
-		methods:      map[string]RawHandler{},
+	s := &Server{
+		methods:      map[string]RequestHandler{},
 		errorHandler: DefaultErrorHandler,
 		maxBatch:     DefaultMaxBatchSize,
 	}
+	s.handler = s.dispatch
+	return s
 }
 
-// Use appends server-wide middleware, outside any per-method middleware.
+// Use appends server-wide middleware, outside any per-method middleware. It
+// wraps the method lookup, so it also runs for unknown methods and sees their
+// error, and passing next a Request with another method reroutes the call.
 // Panics once any method is registered.
 func (s *Server) Use(mw ...Middleware) {
 	s.mu.Lock()
@@ -40,6 +47,7 @@ func (s *Server) Use(mw ...Middleware) {
 		panic("jsonrpc: Use must be called before registering methods")
 	}
 	s.middleware = append(s.middleware, mw...)
+	s.handler = chain(s.dispatch, s.middleware)
 }
 
 // SetOptions installs json/v2 options for params into P and R into the result,
@@ -98,8 +106,8 @@ func (s *Server) SetBatchMode(m BatchMode) {
 	s.batchMode = m
 }
 
-// RegisterRaw installs h under name, wrapped with mw (mw[0] outermost) and then
-// the server-wide middleware. Panics if name is taken.
+// RegisterRaw installs h under name, wrapped with mw (mw[0] outermost), which
+// runs inside the server-wide middleware. Panics if name is taken or empty.
 func (s *Server) RegisterRaw(name string, h RawHandler, mw ...Middleware) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -108,7 +116,7 @@ func (s *Server) RegisterRaw(name string, h RawHandler, mw ...Middleware) {
 
 // registerRaw is RegisterRaw with mu held.
 func (s *Server) registerRaw(name string, h RawHandler, mw []Middleware) {
-	// Serve rejects an empty method before the lookup, so such a handler could
+	// ServeRequest rejects an empty method before the lookup, so such a handler could
 	// never run.
 	if name == "" {
 		panic("jsonrpc: method name must not be empty")
@@ -116,7 +124,7 @@ func (s *Server) registerRaw(name string, h RawHandler, mw []Middleware) {
 	if _, dup := s.methods[name]; dup {
 		panic(fmt.Sprintf("jsonrpc: method %q already registered", name))
 	}
-	s.methods[name] = chain(chain(h, mw), s.middleware)
+	s.methods[name] = chain(requestHandler(h), mw)
 }
 
 // Register installs Raw(fn, s.opts) under name; see RegisterRaw.
@@ -126,41 +134,55 @@ func (s *Server) Register[P, R any](name string, fn Handler[P, R], mw ...Middlew
 	s.registerRaw(name, Raw(fn, s.opts), mw)
 }
 
-// Serve dispatches one request. A failure is returned as the error it was, with
-// the zero Response: Serve does not run the ErrorHandler, ServeMessage does. The
-// server's own rejections carry an Error for FromError to recover. A
-// notification runs but returns the zero Response, and its failure is still
-// returned. Handler panics are not recovered.
+// ServeRequest serves one request through the server-wide middleware. A failure
+// is returned as the error it was, with the zero Response: ServeRequest does not
+// run the ErrorHandler, ServeMessage does. The server's own rejections carry an
+// Error for FromError to recover. A notification runs but returns the zero
+// Response, and its failure is still returned. Handler panics are not recovered.
+//
+// The Response always has req's id, whatever middleware returned. An invalid
+// request (wrong version or no method) is rejected before any middleware.
 //
 // A direct caller builds the error reply itself, with NewErrorResponse. The
-// spec forbids one for a notification, but a request that is invalid (wrong
-// version or no method) is answered even without an id.
+// spec forbids one for a notification, but an invalid request is answered even
+// without an id.
 func (s *Server) ServeRequest(ctx context.Context, req Request) (Response, error) {
 	if err := checkRequest(req); err != nil {
 		return Response{}, err
 	}
 
 	s.mu.RLock()
-	h, ok := s.methods[req.Method()]
+	h := s.handler
 	s.mu.RUnlock()
-	if !ok {
-		return Response{}, NewError(CodeMethodNotFound, "method not found: "+req.Method()).Err()
-	}
-
-	result, err := h(ctx, req)
+	resp, err := h(ctx, req)
 	if err != nil {
 		return Response{}, err
 	}
 	// A result that is not JSON could not be marshaled into a response, so it
-	// is the handler's failure, reported like any other.
-	if len(result) > 0 && !result.IsValid() {
+	// is the handler's or middleware's failure, reported like any other.
+	if len(resp.result) > 0 && !resp.result.IsValid() {
 		return Response{}, fmt.Errorf("jsonrpc: method %q returned a result that is not valid JSON", req.Method())
 	}
 	if req.IsNotification() {
 		return Response{}, nil
 	}
-	// A nil result becomes JSON null; the spec requires the member.
-	return NewSuccessResponse(result, req.ID()), nil
+	if resp.IsZero() {
+		return Response{}, fmt.Errorf("jsonrpc: method %q returned no response", req.Method())
+	}
+	resp.id = req.ID()
+	return resp, nil
+}
+
+// dispatch runs the method req names. It is the innermost RequestHandler, inside
+// the server-wide middleware.
+func (s *Server) dispatch(ctx context.Context, req Request) (Response, error) {
+	s.mu.RLock()
+	h, ok := s.methods[req.Method()]
+	s.mu.RUnlock()
+	if !ok {
+		return Response{}, NewError(CodeMethodNotFound, "method not found: "+req.Method()).Err()
+	}
+	return h(ctx, req)
 }
 
 // checkRequest reports a decoded request that is not a valid one, as an error

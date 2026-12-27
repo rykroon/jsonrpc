@@ -157,16 +157,16 @@ func ExampleClient_SendBatch() {
 // the typed pipeline.
 func ExampleMiddleware() {
 	// logging knows nothing about the handler's parameter or result types. The
-	// returned func literal converts to RawHandler with no cast.
-	logging := func(next jsonrpc.RawHandler) jsonrpc.RawHandler {
-		return func(ctx context.Context, req jsonrpc.Request) (jsontext.Value, error) {
+	// returned func literal converts to RequestHandler with no cast.
+	logging := func(next jsonrpc.RequestHandler) jsonrpc.RequestHandler {
+		return func(ctx context.Context, req jsonrpc.Request) (jsonrpc.Response, error) {
 			fmt.Printf("calling %s with params: %s\n", req.Method(), req.Params())
 			return next(ctx, req)
 		}
 	}
 
 	s := jsonrpc.NewServer()
-	s.Use(logging) // applied to every method
+	s.Use(logging) // applied to every request
 	s.Register("add", func(_ context.Context, p struct {
 		A int `json:"a"`
 		B int `json:"b"`

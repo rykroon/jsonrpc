@@ -64,7 +64,7 @@ func TestNotificationUnknownMethodProducesNoResponse(t *testing.T) {
 
 func TestNilResultEncodesAsNull(t *testing.T) {
 	s := NewServer()
-	s.RegisterRaw("void", func(_ context.Context, _ Request) (jsontext.Value, error) {
+	s.RegisterRaw("void", func(_ context.Context, _ Params) (jsontext.Value, error) {
 		return nil, nil
 	})
 
@@ -536,8 +536,8 @@ func TestRawWithHandlerValidation(t *testing.T) {
 // tagMiddleware appends its name to *log when the request passes through,
 // letting tests assert ordering of the wrapping.
 func tagMiddleware(name string, log *[]string) Middleware {
-	return func(next RawHandler) RawHandler {
-		return func(ctx context.Context, req Request) (jsontext.Value, error) {
+	return func(next RequestHandler) RequestHandler {
+		return func(ctx context.Context, req Request) (Response, error) {
 			*log = append(*log, name)
 			return next(ctx, req)
 		}
@@ -553,8 +553,8 @@ func TestMiddlewareSeesRequest(t *testing.T) {
 	}
 	var got []seen
 	s := NewServer()
-	s.Use(func(next RawHandler) RawHandler {
-		return func(ctx context.Context, req Request) (jsontext.Value, error) {
+	s.Use(func(next RequestHandler) RequestHandler {
+		return func(ctx context.Context, req Request) (Response, error) {
 			got = append(got, seen{req.Method(), req.ID(), req.IsNotification(), req.Params().String()})
 			return next(ctx, req)
 		}
@@ -579,21 +579,165 @@ func TestMiddlewareSeesRequest(t *testing.T) {
 
 func TestMiddlewareReplacementRequestDoesNotChangeResponseID(t *testing.T) {
 	s := NewServer()
-	s.Use(func(next RawHandler) RawHandler {
-		return func(ctx context.Context, req Request) (jsontext.Value, error) {
+	s.Use(func(next RequestHandler) RequestHandler {
+		return func(ctx context.Context, req Request) (Response, error) {
 			return next(ctx, NewRequest(req.Method(), req.Params(), IntID(99)))
 		}
 	})
-	var handlerID ID
-	s.RegisterRaw("echo", func(_ context.Context, req Request) (jsontext.Value, error) {
-		handlerID = req.ID()
+	var innerID ID
+	s.RegisterRaw("echo", func(context.Context, Params) (jsontext.Value, error) {
 		return jsontext.Value(`true`), nil
+	}, func(next RequestHandler) RequestHandler {
+		return func(ctx context.Context, req Request) (Response, error) {
+			innerID = req.ID()
+			return next(ctx, req)
+		}
 	})
 
 	resp, err := s.ServeRequest(context.Background(), NewRequest("echo", Params{}, IntID(1)))
 	require.NoError(t, err)
-	require.Equal(t, IntID(99), handlerID)
+	require.Equal(t, IntID(99), innerID)
 	require.Equal(t, IntID(1), resp.ID())
+}
+
+// respondWith is middleware that answers with resp without calling next.
+func respondWith(resp Response) Middleware {
+	return func(RequestHandler) RequestHandler {
+		return func(context.Context, Request) (Response, error) { return resp, nil }
+	}
+}
+
+func TestUseMiddlewareSeesMethodNotFound(t *testing.T) {
+	var seen []error
+	var methodLog []string
+	s := NewServer()
+	s.Use(func(next RequestHandler) RequestHandler {
+		return func(ctx context.Context, req Request) (Response, error) {
+			resp, err := next(ctx, req)
+			seen = append(seen, err)
+			return resp, err
+		}
+	})
+	s.Register("ping", func(context.Context, struct{}) (any, error) { return nil, nil },
+		tagMiddleware("method", &methodLog))
+
+	for _, req := range []Request{
+		NewRequest("missing", Params{}, IntID(1)),
+		NewNotification("missing", Params{}),
+	} {
+		_, err := s.ServeRequest(context.Background(), req)
+		require.Error(t, err)
+	}
+	require.Len(t, seen, 2)
+	for _, err := range seen {
+		requireCode(t, CodeMethodNotFound, err)
+	}
+	require.Empty(t, methodLog, "per-method middleware wraps only its method")
+}
+
+func TestUseMiddlewareReroutes(t *testing.T) {
+	s := NewServer()
+	s.Use(func(next RequestHandler) RequestHandler {
+		return func(ctx context.Context, req Request) (Response, error) {
+			if req.Method() == "sum" {
+				req = NewRequest("add", req.Params(), req.ID())
+			}
+			return next(ctx, req)
+		}
+	})
+	s.Register("add", func(_ context.Context, p addParams) (int, error) { return p.A + p.B, nil })
+
+	resp, err := s.ServeRequest(context.Background(), NewRequest("sum", mustParams(t, addParams{A: 2, B: 3}), IntID(1)))
+	require.NoError(t, err)
+	require.Equal(t, IntID(1), resp.ID())
+	require.JSONEq(t, `5`, string(resp.Result()))
+}
+
+func TestUseMiddlewareSkippedForInvalidRequest(t *testing.T) {
+	var log []string
+	s := NewServer()
+	s.Use(tagMiddleware("mw", &log))
+
+	for _, msg := range []string{
+		`{"jsonrpc":"1.0","method":"m","id":1}`,
+		`{"jsonrpc":"2.0","id":1}`,
+	} {
+		code, _, _ := decodeError(t, s, msg)
+		require.Equal(t, CodeInvalidRequest, code)
+	}
+	require.Empty(t, log)
+}
+
+func TestMiddlewareResponse(t *testing.T) {
+	newServer := func(mw Middleware) *Server {
+		s := NewServer()
+		s.Register("m", func(context.Context, struct{}) (int, error) { return 1, nil }, mw)
+		return s
+	}
+	req := NewRequest("m", Params{}, IntID(1))
+
+	t.Run("short circuit gets the request's id", func(t *testing.T) {
+		s := newServer(respondWith(NewSuccessResponse(jsontext.Value(`"cached"`), IntID(99))))
+		resp, err := s.ServeRequest(context.Background(), req)
+		require.NoError(t, err)
+		require.Equal(t, IntID(1), resp.ID())
+		require.JSONEq(t, `"cached"`, string(resp.Result()))
+	})
+
+	t.Run("result can be replaced", func(t *testing.T) {
+		s := newServer(func(next RequestHandler) RequestHandler {
+			return func(ctx context.Context, req Request) (Response, error) {
+				resp, err := next(ctx, req)
+				if err != nil {
+					return Response{}, err
+				}
+				return NewSuccessResponse(jsontext.Value(`[`+string(resp.Result())+`]`), req.ID()), nil
+			}
+		})
+		resp, err := s.ServeRequest(context.Background(), req)
+		require.NoError(t, err)
+		require.JSONEq(t, `[1]`, string(resp.Result()))
+	})
+
+	t.Run("error response skips the ErrorHandler", func(t *testing.T) {
+		s := NewServer()
+		s.SetErrorHandler(func(context.Context, Request, error) Error {
+			t.Error("ErrorHandler ran")
+			return Error{}
+		})
+		s.Use(respondWith(NewErrorResponse(NewError(CodeServerError, "busy"), ID{})))
+		out, err := s.ServeMessage(context.Background(), jsontext.Value(`{"jsonrpc":"2.0","method":"m","id":1}`))
+		require.NoError(t, err)
+		require.JSONEq(t, `{"jsonrpc":"2.0","error":{"code":-32000,"message":"busy"},"id":1}`, string(out))
+	})
+
+	t.Run("zero response to a request is an error", func(t *testing.T) {
+		code, _, id := decodeError(t, newServer(respondWith(Response{})), `{"jsonrpc":"2.0","method":"m","id":1}`)
+		require.Equal(t, CodeInternalError, code)
+		require.Equal(t, IntID(1), id)
+	})
+
+	t.Run("response to a notification is dropped", func(t *testing.T) {
+		s := newServer(respondWith(NewSuccessResponse(nil, IntID(1))))
+		out, err := s.ServeMessage(context.Background(), jsontext.Value(`{"jsonrpc":"2.0","method":"m"}`))
+		require.NoError(t, err)
+		require.Nil(t, out)
+	})
+
+	t.Run("invalid JSON fails only its batch element", func(t *testing.T) {
+		s := newServer(respondWith(NewSuccessResponse(jsontext.Value(`{"a":`), IntID(1))))
+		s.Register("ok", func(context.Context, struct{}) (int, error) { return 1, nil })
+		out, err := s.ServeMessage(context.Background(),
+			jsontext.Value(`[{"jsonrpc":"2.0","method":"m","id":1},{"jsonrpc":"2.0","method":"ok","id":2}]`))
+		require.NoError(t, err)
+		responses, err := DecodeResponses(out)
+		require.NoError(t, err)
+		require.Len(t, responses, 2)
+		e, isErr := responses[0].Error()
+		require.True(t, isErr)
+		require.Equal(t, CodeInternalError, e.Code())
+		require.JSONEq(t, `1`, string(responses[1].Result()))
+	})
 }
 
 type authKey struct{}
@@ -603,10 +747,10 @@ func TestRegisterMiddlewareRunsBeforeDecode(t *testing.T) {
 	// Cross-cutting middleware that rejects on the raw layer without ever
 	// decoding into P — the concern middleware is for, now that params
 	// validation belongs to the handler.
-	requireAuth := func(next RawHandler) RawHandler {
-		return func(ctx context.Context, req Request) (jsontext.Value, error) {
+	requireAuth := func(next RequestHandler) RequestHandler {
+		return func(ctx context.Context, req Request) (Response, error) {
 			if ctx.Value(authKey{}) != "secret" {
-				return nil, NewError(CodeServerError, "unauthorized").Err()
+				return Response{}, NewError(CodeServerError, "unauthorized").Err()
 			}
 			return next(ctx, req)
 		}
@@ -659,7 +803,7 @@ func TestRegisterRejectsEmptyName(t *testing.T) {
 		s.Register("", func(context.Context, struct{}) (int, error) { return 1, nil })
 	})
 	require.Panics(t, func() {
-		s.RegisterRaw("", func(context.Context, Request) (jsontext.Value, error) { return nil, nil })
+		s.RegisterRaw("", func(context.Context, Params) (jsontext.Value, error) { return nil, nil })
 	})
 }
 
@@ -669,7 +813,7 @@ func TestUseAfterRegisterPanics(t *testing.T) {
 		return addResult{Sum: p.A + p.B}, nil
 	})
 	require.Panics(t, func() {
-		s.Use(func(next RawHandler) RawHandler { return next })
+		s.Use(func(next RequestHandler) RequestHandler { return next })
 	})
 }
 
@@ -840,8 +984,8 @@ func TestDefaultDecoderOmittedParams(t *testing.T) {
 	s := NewServer()
 	var seen Params
 	called := false
-	s.RegisterRaw("probe", func(_ context.Context, req Request) (jsontext.Value, error) {
-		seen, called = req.Params(), true
+	s.RegisterRaw("probe", func(_ context.Context, params Params) (jsontext.Value, error) {
+		seen, called = params, true
 		return jsontext.Value(`"ok"`), nil
 	})
 
@@ -1146,8 +1290,8 @@ func TestParamsError(t *testing.T) {
 			require.True(t, ok, "got %T", pe.Err)
 			return NewError(CodeInvalidParams, "bad value at "+string(se.JSONPointer))
 		})
-		s.Use(func(next RawHandler) RawHandler {
-			return func(ctx context.Context, req Request) (jsontext.Value, error) {
+		s.Use(func(next RequestHandler) RequestHandler {
+			return func(ctx context.Context, req Request) (Response, error) {
 				out, err := next(ctx, req)
 				inMiddleware = err
 				return out, err
@@ -1296,11 +1440,11 @@ func TestMiddlewareCanWrapErrors(t *testing.T) {
 		}
 		return DefaultErrorHandler(ctx, req, err)
 	})
-	s.Use(func(next RawHandler) RawHandler {
-		return func(ctx context.Context, req Request) (jsontext.Value, error) {
+	s.Use(func(next RequestHandler) RequestHandler {
+		return func(ctx context.Context, req Request) (Response, error) {
 			out, err := next(ctx, req)
 			if err != nil {
-				return nil, fmt.Errorf("lookup: %w", err)
+				return Response{}, fmt.Errorf("lookup: %w", err)
 			}
 			return out, nil
 		}
@@ -1338,7 +1482,7 @@ func TestSetErrorHandlerPanics(t *testing.T) {
 
 func TestServeRejectsInvalidResult(t *testing.T) {
 	s := NewServer()
-	s.RegisterRaw("bad", func(context.Context, Request) (jsontext.Value, error) {
+	s.RegisterRaw("bad", func(context.Context, Params) (jsontext.Value, error) {
 		return jsontext.Value(`{"a":`), nil
 	})
 

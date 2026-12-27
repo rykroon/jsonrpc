@@ -45,25 +45,25 @@ func main() {
 ## Middleware
 
 Cross-cutting concerns — auth, logging, validation — are written once as
-`Middleware` (`func(RawHandler) RawHandler`) and composed with handlers.
-Middleware sees the decoded `Request` with its `Params` still undecoded, so it
-layers cleanly over typed handlers without touching the typed pipeline:
+`Middleware` (`func(RequestHandler) RequestHandler`) and composed with
+handlers. A `RequestHandler` is `func(ctx, Request) (Response, error)`.
+Middleware sees the `Request` with its `Params` still undecoded, so it layers cleanly over typed handlers without touching the typed pipeline:
 
 ```go
 // logging knows nothing about any handler's param or result types.
-func logging(next jsonrpc.RawHandler) jsonrpc.RawHandler {
-    return func(ctx context.Context, req jsonrpc.Request) (jsontext.Value, error) {
+func logging(next jsonrpc.RequestHandler) jsonrpc.RequestHandler {
+    return func(ctx context.Context, req jsonrpc.Request) (jsonrpc.Response, error) {
         log.Printf("rpc %s params: %s", req.Method(), req.Params())
-        out, err := next(ctx, req)
+        resp, err := next(ctx, req)
         if err != nil {
-            return nil, fmt.Errorf("rpc: %w", err) // wrapping survives to the ErrorHandler
+            return jsonrpc.Response{}, fmt.Errorf("rpc: %w", err) // wrapping survives to the ErrorHandler
         }
-        return out, nil
+        return resp, nil
     }
 }
 
 s := jsonrpc.NewServer()
-s.Use(logging) // server-wide: applied to every method
+s.Use(logging) // server-wide: applied to every request
 
 // or per method (mw[0] is outermost), wrapped inside any server-wide middleware:
 s.Register("add", add, requireAuth)
@@ -71,7 +71,12 @@ s.Register("add", add, requireAuth)
 
 `Use` must be called before registering methods. The first middleware listed
 is the outermost layer, and server-wide middleware wraps around per-method
-middleware.
+middleware. Server-wide middleware also wraps the method lookup, so it sees
+calls to unknown methods and can reroute a call by changing its method.
+
+To replace a result, return `NewSuccessResponse(result, req.ID())`. The reply
+always keeps the id the client sent. Report failures as an `error`; an error
+`Response` returned with a nil error skips the `ErrorHandler`.
 
 ## Encoding and decoding
 
@@ -114,7 +119,7 @@ by the spec, so the client encodes it its own way and ignores the options.
 ## Errors
 
 Everything that can fail returns a plain `error`. A handler's error passes
-through middleware and `Server.Serve` unconverted; `Server.ServeMessage` then
+through middleware and `Server.ServeRequest` unconverted; `Server.ServeMessage` then
 gives it to the server's `ErrorHandler`, which decides what the client sees.
 
 `jsonrpc.Error` is the error object as plain data — an immutable value,
@@ -173,8 +178,8 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
 
 - `Server` — a method registry. `Register` installs a `Handler`
   (`func(ctx, P) (R, error)`), the normal way to write a method;
-  `RegisterRaw` installs a `RawHandler`, which receives the `Request` with
-  its `Params` undecoded.
+  `RegisterRaw` installs a `RawHandler`, which receives its `Params`
+  undecoded and returns the result's bytes.
 - `Middleware` / `Server.Use` — compose auth, logging, and validation
   around handlers (per-method or server-wide).
 - `Client.Call` / `Client.Notify` — one-line method calls with params

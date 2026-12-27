@@ -41,6 +41,30 @@ version is 0, minor releases may carry breaking changes.
 
 ### Changed
 
+- **`RawHandler` takes `Params`, and `Middleware` wraps the new
+  `RequestHandler`.** Middleware still sees the whole `Request`; the method
+  body gets only what it needs:
+
+  ```go
+  // Before
+  type RawHandler func(ctx context.Context, req Request) (jsontext.Value, error)
+  type Middleware func(next RawHandler) RawHandler
+  // After
+  type RawHandler func(ctx context.Context, params Params) (jsontext.Value, error)
+  type RequestHandler func(ctx context.Context, req Request) (Response, error)
+  type Middleware func(next RequestHandler) RequestHandler
+  ```
+
+  In middleware, return `Response{}` with an error, and replace a result with
+  `NewSuccessResponse(result, req.ID())`. The reply keeps the id of the request
+  the server received. An error `Response` returned with a nil error is sent as
+  is, without the `ErrorHandler`. A `RawHandler` that needs the method or id can
+  get it from middleware through the context.
+- **`Server.Use` middleware wraps the method lookup.** It now runs for unknown
+  methods, auth middleware included, and sees the Method not found error.
+  Passing `next` a `Request` with another method reroutes the call; before, it
+  had no effect on dispatch. The middleware wraps the server once rather than
+  each method, so state in its closure is shared by all methods.
 - **Custom `ErrorHandler`s must check for `*ParamsError`.** Bad params no longer
   carry an `Error`, so a handler that calls `FromError` and sends anything else
   as an Internal error now reports them as -32603, not -32602. Add this check
