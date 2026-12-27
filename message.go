@@ -64,7 +64,7 @@ func (s *Server) decodeAndServe(ctx context.Context, data jsontext.Value) Respon
 		// An id read before the failure lets the client correlate.
 		return s.errorResponse(ctx, req, classifyDecodeError(err).Err())
 	}
-	resp, err := s.Serve(ctx, req)
+	resp, err := s.ServeRequest(ctx, req)
 	if err == nil {
 		return resp
 	}

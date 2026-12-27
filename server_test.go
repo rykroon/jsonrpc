@@ -36,7 +36,7 @@ func TestNotificationProducesNoResponse(t *testing.T) {
 		return struct{}{}, nil
 	})
 
-	resp, err := s.Serve(context.Background(), NewNotification("ping", Params{}))
+	resp, err := s.ServeRequest(context.Background(), NewNotification("ping", Params{}))
 	require.NoError(t, err)
 	require.True(t, resp.IsZero())
 	<-called
@@ -50,7 +50,7 @@ func TestNotificationUnknownMethodProducesNoResponse(t *testing.T) {
 		return DefaultErrorHandler(ctx, req, err)
 	})
 
-	resp, err := s.Serve(context.Background(), NewNotification("missing", Params{}))
+	resp, err := s.ServeRequest(context.Background(), NewNotification("missing", Params{}))
 	require.True(t, resp.IsZero())
 	requireCode(t, CodeMethodNotFound, err)
 	require.Empty(t, seen, "Serve does not run the ErrorHandler")
@@ -82,7 +82,7 @@ func TestInvalidIDNotEchoedOnVersionError(t *testing.T) {
 
 func TestInvalidJSONRPCVersion(t *testing.T) {
 	s := NewServer()
-	resp, err := s.Serve(context.Background(), Request{
+	resp, err := s.ServeRequest(context.Background(), Request{
 		jsonrpc: "1.0",
 		method:  "anything",
 		id:      IntID(1),
@@ -124,12 +124,12 @@ func requireCode(t *testing.T, code int, err error) {
 func TestServeReturnsResponseShapes(t *testing.T) {
 	s := newTestServer(t)
 
-	ok, err := s.Serve(context.Background(), NewRequest("add", mustParams(t, addParams{A: 2, B: 3}), IntID(1)))
+	ok, err := s.ServeRequest(context.Background(), NewRequest("add", mustParams(t, addParams{A: 2, B: 3}), IntID(1)))
 	require.NoError(t, err)
 	require.False(t, ok.isError())
 	require.JSONEq(t, `{"sum":5}`, string(ok.result))
 
-	bad, err := s.Serve(context.Background(), NewRequest("missing", Params{}, IntID(1)))
+	bad, err := s.ServeRequest(context.Background(), NewRequest("missing", Params{}, IntID(1)))
 	require.True(t, bad.IsZero(), "a failure is the error, not an error response")
 	requireCode(t, CodeMethodNotFound, err)
 
@@ -153,7 +153,7 @@ func TestServeReturnsTheOriginalError(t *testing.T) {
 		NewRequest("lookup", Params{}, IntID(1)),
 		NewNotification("lookup", Params{}),
 	} {
-		resp, err := s.Serve(context.Background(), req)
+		resp, err := s.ServeRequest(context.Background(), req)
 		require.True(t, resp.IsZero())
 		require.Same(t, errDBUnavailable, err)
 	}
@@ -564,10 +564,10 @@ func TestMiddlewareSeesRequest(t *testing.T) {
 	})
 	s.Register("ping", func(context.Context, struct{}) (any, error) { return nil, nil })
 
-	resp, err := s.Serve(context.Background(), NewRequest("add", mustParams(t, addParams{A: 2, B: 3}), StringID("a")))
+	resp, err := s.ServeRequest(context.Background(), NewRequest("add", mustParams(t, addParams{A: 2, B: 3}), StringID("a")))
 	require.NoError(t, err)
 	require.Equal(t, StringID("a"), resp.ID())
-	resp, err = s.Serve(context.Background(), NewNotification("ping", Params{}))
+	resp, err = s.ServeRequest(context.Background(), NewNotification("ping", Params{}))
 	require.NoError(t, err)
 	require.True(t, resp.IsZero())
 
@@ -590,7 +590,7 @@ func TestMiddlewareReplacementRequestDoesNotChangeResponseID(t *testing.T) {
 		return jsontext.Value(`true`), nil
 	})
 
-	resp, err := s.Serve(context.Background(), NewRequest("echo", Params{}, IntID(1)))
+	resp, err := s.ServeRequest(context.Background(), NewRequest("echo", Params{}, IntID(1)))
 	require.NoError(t, err)
 	require.Equal(t, IntID(99), handlerID)
 	require.Equal(t, IntID(1), resp.ID())
@@ -683,7 +683,7 @@ func TestProtocolErrorsCarryTheCauseAsMessage(t *testing.T) {
 	require.NotEmpty(t, resp.error.Message())
 	require.Empty(t, resp.error.Data(), "library errors attach no Data")
 
-	_, err = s.Serve(context.Background(), NewRequest("missing", Params{}, IntID(1)))
+	_, err = s.ServeRequest(context.Background(), NewRequest("missing", Params{}, IntID(1)))
 	e, ok := FromError(err)
 	require.True(t, ok)
 	require.Equal(t, CodeMethodNotFound, e.Code())
@@ -715,7 +715,7 @@ func TestDuplicateMemberNamesRejected(t *testing.T) {
 	t.Run("duplicate params via Serve go through the typed decode", func(t *testing.T) {
 		// A transport calling Serve directly may not have tokenized params;
 		// the typed pipeline still rejects duplicates, as a ParamsError.
-		_, err := s.Serve(context.Background(), Request{
+		_, err := s.ServeRequest(context.Background(), Request{
 			jsonrpc: Version,
 			method:  "add",
 			// NewParams would reject the duplicate, so build it directly.
@@ -1175,7 +1175,7 @@ func TestParamsError(t *testing.T) {
 			s := NewServer()
 			s.Register("m", fn)
 
-			_, err := s.Serve(context.Background(), NewRequest("m", Params{}, IntID(1)))
+			_, err := s.ServeRequest(context.Background(), NewRequest("m", Params{}, IntID(1)))
 			_, ok := errors.AsType[*json.SemanticError](err)
 			require.True(t, ok, "got %T", err)
 			_, ok = errors.AsType[*ParamsError](err)

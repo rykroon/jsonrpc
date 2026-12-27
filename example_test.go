@@ -23,7 +23,7 @@ func ExampleServer() {
 	})
 
 	params, _ := jsonrpc.NewParams(jsontext.Value(`{"a":2,"b":3}`))
-	resp, err := s.Serve(context.Background(), jsonrpc.NewRequest("add", params, jsonrpc.IntID(1)))
+	resp, err := s.ServeRequest(context.Background(), jsonrpc.NewRequest("add", params, jsonrpc.IntID(1)))
 	if err != nil {
 		fmt.Println("add failed:", err)
 		return

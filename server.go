@@ -135,7 +135,7 @@ func (s *Server) Register[P, R any](name string, fn Handler[P, R], mw ...Middlew
 // A direct caller builds the error reply itself, with NewErrorResponse. The
 // spec forbids one for a notification, but a request that is invalid (wrong
 // version or no method) is answered even without an id.
-func (s *Server) Serve(ctx context.Context, req Request) (Response, error) {
+func (s *Server) ServeRequest(ctx context.Context, req Request) (Response, error) {
 	if err := checkRequest(req); err != nil {
 		return Response{}, err
 	}
