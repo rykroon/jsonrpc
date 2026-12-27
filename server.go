@@ -357,7 +357,8 @@ func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, re
 // from Serve, goes to the ErrorHandler and becomes an error Response.
 func (s *Server) decodeAndServe(ctx context.Context, data jsontext.Value) Response {
 	var req Request
-	if err := s.decode(data, &req); err != nil {
+	// No s.opts: server options never apply to the envelope.
+	if err := json.Unmarshal(data, &req); err != nil {
 		// An id read before the failure lets the client correlate.
 		return s.errorResponse(ctx, req, classifyDecodeError(err).Err())
 	}
@@ -398,11 +399,6 @@ func (s *Server) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
 		return nil, NewError(CodeInvalidRequest, fmt.Sprintf("batch of %d exceeds limit of %d", len(elems), limit)).Err()
 	}
 	return elems, nil
-}
-
-// decode reads one request. Server options never apply to the envelope.
-func (s *Server) decode(data jsontext.Value, req *Request) error {
-	return json.Unmarshal(data, req)
 }
 
 // classifyDecodeError: an Error wins; malformed JSON is a Parse error; the
