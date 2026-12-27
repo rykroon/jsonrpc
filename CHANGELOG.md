@@ -21,6 +21,10 @@ version is 0, minor releases may carry breaking changes.
   be wrapped with message-level behaviour before it is mounted.
   `Handler{Server: s}` compiles unchanged; only code that read the field back
   as a `*jsonrpc.Server` must assert it.
+- **`ParamsError`** reports params that could not be decoded into a handler's
+  type. `Raw`, and so `Register`, returns it instead of an `Error` holding only
+  the text, so middleware and an `ErrorHandler` can reach the underlying
+  `*json.SemanticError` or `*jsontext.SyntacticError`.
 - **`Server.SetMaxBatchSize`** caps the elements in one batch. A larger batch
   is answered with a single Invalid Request error (null id, through the
   ErrorHandler) and no handler runs. The default is the new
@@ -37,6 +41,38 @@ version is 0, minor releases may carry breaking changes.
 
 ### Changed
 
+- **Custom `ErrorHandler`s must check for `*ParamsError`.** Bad params no longer
+  carry an `Error`, so a handler that calls `FromError` and sends anything else
+  as an Internal error now reports them as -32603, not -32602. Add this check
+  before `FromError`:
+
+  ```go
+  if pe, ok := errors.AsType[*jsonrpc.ParamsError](err); ok {
+      return jsonrpc.NewError(jsonrpc.CodeInvalidParams, pe.Err.Error())
+  }
+  ```
+
+  Middleware that uses `FromError` to spot bad params needs the same change.
+  `DefaultErrorHandler` does this already, so its responses are unchanged.
+- **`Server.Serve` returns a Go error** and no longer runs the `ErrorHandler`:
+
+  ```go
+  // Before
+  Serve(ctx context.Context, req Request) Response
+  // After
+  Serve(ctx context.Context, req Request) (Response, error)
+  ```
+
+  The error is the one the handler or middleware returned, notifications
+  included, and the `Response` is then zero. `ServeMessage` runs the
+  `ErrorHandler` once per failure and still answers in-band. A direct caller of
+  `Serve` that needs an error reply builds it with
+  `NewErrorResponse(DefaultErrorHandler(ctx, req, err), req.ID())`, or its own
+  handler.
+- **A notification for an unknown method reaches the `ErrorHandler`**, so it can
+  be logged. It was silently skipped; there is still no reply.
+- **A result that fails to encode** has "encoding result: " before its message.
+  It is still an Internal error.
 - **`DecodeResponses` returns a `ResponseBatch`** instead of `[]Response`.
   Code that assigns the result to a `[]Response` still compiles.
 - **`Sender` now moves bytes.** The Client encodes every request and decodes

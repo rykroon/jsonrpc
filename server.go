@@ -14,7 +14,7 @@ type Handler[P, R any] func(context.Context, P) (R, error)
 
 // RawHandler takes a request with its params undecoded and returns result bytes
 // or an error; the version and method are already checked. A nil result is
-// sent as null, invalid JSON is an error, and errors go to the ErrorHandler.
+// sent as null, invalid JSON is an error, and Serve returns errors unchanged.
 // Middleware passing next a modified Request cannot change dispatch or the
 // response id. Must be safe for concurrent use.
 type RawHandler func(ctx context.Context, req Request) (jsontext.Value, error)
@@ -41,16 +41,21 @@ var _ MessageServer = (*Server)(nil)
 // Middleware wraps a RawHandler; mw[0] is outermost.
 type Middleware func(next RawHandler) RawHandler
 
-// ErrorHandler turns any error the server reports into the Error sent back.
-// req is zero if nothing decoded and may be partial after a failed decode. It
-// also runs for notifications, so failures can be logged. Must be safe for
-// concurrent use.
+// ErrorHandler turns any error into the Error sent back. ServeMessage calls it
+// once per failure, after all middleware; Serve does not call it. req is zero
+// if nothing decoded and may be partial after a failed decode. It also runs for
+// notifications, so failures can be logged. Must be safe for concurrent use.
 type ErrorHandler func(ctx context.Context, req Request, err error) Error
 
-// DefaultErrorHandler sends an Error carried by err as-is, and anything else as
-// an Internal error with err's message. Install your own to avoid leaking
-// internals.
+// DefaultErrorHandler sends a *ParamsError as Invalid params with its cause's
+// message, an Error carried by err as-is, and anything else as an Internal
+// error with err's message. Install your own to avoid leaking internals.
 func DefaultErrorHandler(_ context.Context, _ Request, err error) Error {
+	// Before FromError, which would find an Error from P's unmarshaler and send
+	// it with its own code.
+	if pe, ok := errors.AsType[*ParamsError](err); ok {
+		return NewError(CodeInvalidParams, pe.Err.Error())
+	}
 	if e, ok := FromError(err); ok {
 		return e
 	}
@@ -216,52 +221,60 @@ func (s *Server) Register[P, R any](name string, fn Handler[P, R], mw ...Middlew
 	s.registerRaw(name, Raw(fn, s.opts), mw)
 }
 
-// Serve dispatches one request. A notification runs but returns the zero
-// Response. Handler panics are not recovered.
-func (s *Server) Serve(ctx context.Context, req Request) Response {
-	id := req.ID()
-	if req.JSONRPC() != Version {
-		return NewErrorResponse(s.handleError(ctx, req, NewError(CodeInvalidRequest, `jsonrpc must be "2.0"`).Err()), id)
-	}
-	if req.Method() == "" {
-		return NewErrorResponse(s.handleError(ctx, req, NewError(CodeInvalidRequest, "missing method").Err()), id)
+// Serve dispatches one request. A failure is returned as the error it was, with
+// the zero Response: Serve does not run the ErrorHandler, ServeMessage does. The
+// server's own rejections carry an Error for FromError to recover. A
+// notification runs but returns the zero Response, and its failure is still
+// returned. Handler panics are not recovered.
+//
+// A direct caller builds the error reply itself, with NewErrorResponse. The
+// spec forbids one for a notification, but a request that is invalid (wrong
+// version or no method) is answered even without an id.
+func (s *Server) Serve(ctx context.Context, req Request) (Response, error) {
+	if err := checkRequest(req); err != nil {
+		return Response{}, err
 	}
 
 	s.mu.RLock()
 	h, ok := s.methods[req.Method()]
 	s.mu.RUnlock()
 	if !ok {
-		// The spec forbids replying to a notification, even an unknown method.
-		if req.IsNotification() {
-			return Response{}
-		}
-		return NewErrorResponse(s.handleError(ctx, req, NewError(CodeMethodNotFound, "method not found: "+req.Method()).Err()), id)
+		return Response{}, NewError(CodeMethodNotFound, "method not found: "+req.Method()).Err()
 	}
 
 	result, err := h(ctx, req)
+	if err != nil {
+		return Response{}, err
+	}
 	// A result that is not JSON could not be marshaled into a response, so it
 	// is the handler's failure, reported like any other.
-	if err == nil && len(result) > 0 && !result.IsValid() {
-		err = fmt.Errorf("jsonrpc: method %q returned a result that is not valid JSON", req.Method())
+	if len(result) > 0 && !result.IsValid() {
+		return Response{}, fmt.Errorf("jsonrpc: method %q returned a result that is not valid JSON", req.Method())
 	}
 	if req.IsNotification() {
-		// No reply, but the ErrorHandler still runs so it can log.
-		if err != nil {
-			s.handleError(ctx, req, err)
-		}
-		return Response{}
-	}
-	if err != nil {
-		return NewErrorResponse(s.handleError(ctx, req, err), id)
+		return Response{}, nil
 	}
 	// A nil result becomes JSON null; the spec requires the member.
-	return NewSuccessResponse(result, id)
+	return NewSuccessResponse(result, req.ID()), nil
+}
+
+// checkRequest reports a decoded request that is not a valid one, as an error
+// carrying an Invalid Request Error.
+func checkRequest(req Request) error {
+	if req.JSONRPC() != Version {
+		return NewError(CodeInvalidRequest, `jsonrpc must be "2.0"`).Err()
+	}
+	if req.Method() == "" {
+		return NewError(CodeInvalidRequest, "missing method").Err()
+	}
+	return nil
 }
 
 // ServeMessage decodes one message, a request or a batch, serves it, and
 // returns the response bytes, or nil if there is nothing to send (only
-// notifications). An empty or oversized batch is one Invalid Request. JSON-RPC
-// errors are returned in-band; the error return is for marshaling failures.
+// notifications). An empty or oversized batch is one Invalid Request. Every
+// failure goes through the ErrorHandler and is returned in-band; the error
+// return is for marshaling failures.
 //
 // Handler panics are not recovered. Under BatchConcurrent, a panic is
 // re-raised on the caller's goroutine once the other elements finish.
@@ -276,7 +289,7 @@ func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontex
 	elems, err := s.splitBatch(data)
 	if err != nil {
 		// A batch-level failure has no request to blame and no id to echo.
-		return marshalResponse(NewErrorResponse(s.handleError(ctx, Request{}, err), ID{}))
+		return marshalResponse(s.errorResponse(ctx, Request{}, err))
 	}
 	responses := s.serveBatch(ctx, elems)
 	if len(responses) == 0 {
@@ -340,15 +353,31 @@ func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, re
 }
 
 // decodeAndServe decodes one encoded request, a whole message or one batch
-// element, and serves it. A decode failure becomes an error Response.
+// element, and serves it. It is where a request's error, from the decode or
+// from Serve, goes to the ErrorHandler and becomes an error Response.
 func (s *Server) decodeAndServe(ctx context.Context, data jsontext.Value) Response {
 	var req Request
 	if err := s.decode(data, &req); err != nil {
 		// An id read before the failure lets the client correlate.
-		id := req.ID()
-		return NewErrorResponse(s.handleError(ctx, req, classifyDecodeError(err).Err()), id)
+		return s.errorResponse(ctx, req, classifyDecodeError(err).Err())
 	}
-	return s.Serve(ctx, req)
+	resp, err := s.Serve(ctx, req)
+	if err == nil {
+		return resp
+	}
+	// Only a valid request without an id is a notification; an invalid one is
+	// answered with a null id.
+	if req.IsNotification() && checkRequest(req) == nil {
+		// No reply, but the ErrorHandler still runs so it can log.
+		s.handleError(ctx, req, err)
+		return Response{}
+	}
+	return s.errorResponse(ctx, req, err)
+}
+
+// errorResponse runs the ErrorHandler and builds the reply to req from it.
+func (s *Server) errorResponse(ctx context.Context, req Request, err error) Response {
+	return NewErrorResponse(s.handleError(ctx, req, err), req.ID())
 }
 
 // splitBatch splits a batch into its elements. A whole-batch failure

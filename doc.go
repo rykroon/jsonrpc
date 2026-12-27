@@ -96,9 +96,10 @@
 //     under a method name. This is the normal way to write a method.
 //   - Server.RegisterRaw installs a RawHandler, which receives the Request
 //     with its Params undecoded.
-//   - Server.Serve dispatches one decoded Request. Server.ServeMessage parses
-//     raw bytes first, batches included, for transports like WebSocket or
-//     stdio; HTTP adapters that want parse failures as HTTP 400 call Serve.
+//   - Server.ServeMessage serves raw bytes, batches included, and turns every
+//     failure into an error response. Transports call this.
+//   - Server.Serve dispatches one decoded Request and returns its failure as a
+//     Go error, for callers that decode requests or shape errors themselves.
 //
 // MessageServer is the one-method interface ServeMessage satisfies, the
 // server-side mirror of Sender. Transports such as jsonrpchttp.Handler take a
@@ -110,8 +111,9 @@
 // scalar. Omitted params yield the zero P without consulting any unmarshaler.
 //
 // The decode owns structural failure only: params that do not fit P are
-// Invalid params. Whether the values are acceptable is the Handler's
-// judgment, so validation lives there, not in middleware that decodes twice.
+// a *ParamsError, sent as Invalid params by default. Whether the values are
+// acceptable is the Handler's judgment, so validation lives there, not in
+// middleware that decodes twice.
 //
 // # Server middleware
 //
@@ -125,19 +127,26 @@
 //
 // # Server errors
 //
-// Handler and RawHandler return a plain error. Every failure the server
-// reports, notifications included, goes to the ErrorHandler installed with
-// Server.SetErrorHandler, which decides the Error the client sees. To report
-// a specific Error from a handler, return its Err:
+// Handler and RawHandler return a plain error, which passes through middleware
+// and Server.Serve unconverted. Server.ServeMessage then hands every failure,
+// notifications included, to the ErrorHandler installed with
+// Server.SetErrorHandler, which decides the Error the client sees. It runs once
+// per failure, last, like an outermost middleware. A direct caller of Serve gets
+// the Go error instead and converts it itself. To report a specific Error from a
+// handler, return its Err:
 //
 //	return nil, jsonrpc.NewError(-32004, "user not found").Err()
 //
 // DefaultErrorHandler sends an error carrying an Error verbatim, so returning
-// one names the code, message, and Data yourself, and reports anything else as
-// an Internal error carrying its message. A server that must not leak
-// internals installs its own:
+// one names the code, message, and Data yourself. It sends a *ParamsError as
+// Invalid params, and anything else as an Internal error carrying its message.
+// A server that must not leak internals installs its own, checking for
+// *ParamsError before FromError:
 //
 //	s.SetErrorHandler(func(ctx context.Context, req jsonrpc.Request, err error) jsonrpc.Error {
+//		if pe, ok := errors.AsType[*jsonrpc.ParamsError](err); ok {
+//			return jsonrpc.NewError(jsonrpc.CodeInvalidParams, pe.Err.Error())
+//		}
 //		if e, ok := jsonrpc.FromError(err); ok {
 //			return e // a classified failure is already client-safe
 //		}

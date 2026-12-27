@@ -113,8 +113,9 @@ by the spec, so the client encodes it its own way and ignores the options.
 
 ## Errors
 
-Everything that can fail returns a plain `error`, and every error a handler
-or middleware returns goes to the server's `ErrorHandler`.
+Everything that can fail returns a plain `error`. A handler's error passes
+through middleware and `Server.Serve` unconverted; `Server.ServeMessage` then
+gives it to the server's `ErrorHandler`, which decides what the client sees.
 
 `jsonrpc.Error` is the error object as plain data — an immutable value,
 compared by `Code()` rather than `==` — and does not implement `error`, much
@@ -135,6 +136,11 @@ func getUser(ctx context.Context, p GetUserParams) (User, error) {
 }
 
 s.SetErrorHandler(func(ctx context.Context, req jsonrpc.Request, err error) jsonrpc.Error {
+    // First: params that did not decode. The cause is pe.Err, usually a
+    // *json.SemanticError.
+    if pe, ok := errors.AsType[*jsonrpc.ParamsError](err); ok {
+        return jsonrpc.NewError(jsonrpc.CodeInvalidParams, pe.Err.Error())
+    }
     if e, ok := jsonrpc.FromError(err); ok {
         return e // already client-safe
     }
@@ -143,8 +149,9 @@ s.SetErrorHandler(func(ctx context.Context, req jsonrpc.Request, err error) json
 })
 ```
 
-The default sends a carried `Error` through untouched and reports anything
-else as an Internal error carrying the error's message.
+The default sends a `*ParamsError` as Invalid params, a carried `Error`
+through untouched, and anything else as an Internal error carrying the error's
+message.
 
 The spec's predefined error codes are the constants `CodeParseError`,
 `CodeInvalidRequest`, `CodeMethodNotFound`, `CodeInvalidParams`, and
@@ -231,6 +238,9 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   checks the spec's invariants; the `Client` decodes every reply that way.
 - `DecodeResponses` — parse a batch reply off the wire into a
   `ResponseBatch`, applying those same checks element by element.
+- `Server.Serve` — dispatches one decoded `Request` and returns its failure as
+  the original Go error, without running the `ErrorHandler`. For callers that
+  decode requests or shape errors themselves.
 - `Server.ServeMessage` — byte-level entry point for transports that
   work in raw messages (stdio, WebSocket, TCP stream). Handles batch
   messages (JSON arrays) per the spec.
@@ -241,8 +251,8 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
 - `Raw` — the typed pipeline as a free function. `Raw(fn, opts...)` turns a
   `Handler` into a `RawHandler` you can reuse, wrap in `Middleware` (e.g.
   JSON schema validation with structured `Error.Data`), or give its own
-  options. Params that do not fit `P` are reported as Invalid params;
-  whether the values are *acceptable* is the handler's call.
+  options. Params that do not fit `P` are a `*ParamsError`, sent as Invalid
+  params by default; whether the values are *acceptable* is the handler's call.
 - `jsonrpchttp` subpackage — `http.Handler` and `Sender` for the HTTP
   transport. The `Sender` POSTs each message and returns the reply body.
 
