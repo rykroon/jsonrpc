@@ -54,38 +54,12 @@ var (
 // MarshalJSONTo writes the request, omitting zero params and id. The version
 // written is always Version.
 func (req Request) MarshalJSONTo(enc *jsontext.Encoder) error {
-	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
-		return err
-	}
-	if err := enc.WriteToken(jsontext.String("jsonrpc")); err != nil {
-		return err
-	}
-	if err := enc.WriteToken(jsontext.String(Version)); err != nil {
-		return err
-	}
-	if err := enc.WriteToken(jsontext.String("method")); err != nil {
-		return err
-	}
-	if err := enc.WriteToken(jsontext.String(req.Method())); err != nil {
-		return err
-	}
-	if !req.Params().IsZero() {
-		if err := enc.WriteToken(jsontext.String("params")); err != nil {
-			return err
-		}
-		if err := req.Params().MarshalJSONTo(enc); err != nil {
-			return err
-		}
-	}
-	if !req.ID().IsZero() {
-		if err := enc.WriteToken(jsontext.String("id")); err != nil {
-			return err
-		}
-		if err := req.ID().MarshalJSONTo(enc); err != nil {
-			return err
-		}
-	}
-	return enc.WriteToken(jsontext.EndObject)
+	return json.MarshalEncode(enc, struct {
+		JSONRPC string `json:"jsonrpc"`
+		Method  string `json:"method"`
+		Params  Params `json:"params,omitzero"`
+		ID      ID     `json:"id,omitzero"`
+	}{Version, req.method, req.params, req.id})
 }
 
 // UnmarshalJSONFrom decodes one request object. A non-string method, params
