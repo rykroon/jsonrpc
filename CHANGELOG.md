@@ -22,9 +22,9 @@ version is 0, minor releases may carry breaking changes.
   `Handler{Server: s}` compiles unchanged; only code that read the field back
   as a `*jsonrpc.Server` must assert it.
 - **`ParamsError`** reports params that do not fit what a method expects.
-  `Params.Decode`, `Map`, and `Slice` return it, so a `RawHandler` that returns
-  their error now answers Invalid params, not Internal error. `Raw`, and so
-  `Register`, returns it too, instead of an `Error` holding only
+  `Params.Decode`, `Map`, and `Slice` return it, so a handler that returns
+  their error now answers Invalid params, not Internal error. `Register`'s own
+  decode returns it too, instead of an `Error` holding only
   the text, so middleware and an `ErrorHandler` can reach the underlying
   `*json.SemanticError` or `*jsontext.SyntacticError`.
 - **`Server.SetMaxBatchSize`** caps the elements in one batch. A larger batch
@@ -43,25 +43,31 @@ version is 0, minor releases may carry breaking changes.
 
 ### Changed
 
-- **`RawHandler` takes `Params`, and `Middleware` wraps the new
-  `RequestHandler`.** Middleware still sees the whole `Request`; the method
-  body gets only what it needs:
+- **`RequestHandler` replaces `RawHandler`**, and `Middleware` wraps it. It
+  returns a whole `Response` instead of the result's bytes:
 
   ```go
   // Before
   type RawHandler func(ctx context.Context, req Request) (jsontext.Value, error)
   type Middleware func(next RawHandler) RawHandler
   // After
-  type RawHandler func(ctx context.Context, params Params) (jsontext.Value, error)
   type RequestHandler func(ctx context.Context, req Request) (Response, error)
   type Middleware func(next RequestHandler) RequestHandler
   ```
 
-  In middleware, return `Response{}` with an error, and replace a result with
-  `NewSuccessResponse(result, req.ID())`. The reply keeps the id of the request
-  the server received. An error `Response` returned with a nil error is sent as
-  is, without the `ErrorHandler`. A `RawHandler` that needs the method or id can
-  get it from middleware through the context.
+  | Before | After |
+  | --- | --- |
+  | `Raw(fn, opts...)` | `NewRequestHandler(fn, opts...)` |
+  | `s.RegisterRaw(name, h, mw...)` | `s.RegisterRequestHandler(name, h, mw...)` |
+  | `return result, nil` | `return NewSuccessResponse(result, req.ID()), nil` |
+  | `return nil, err` | `return Response{}, err` |
+
+  A raw method that needs only its params can instead be a typed `Handler`:
+  `s.Register(name, func(ctx context.Context, p jsonrpc.Params) (jsontext.Value, error) {...})`.
+
+  The reply keeps the id of the request the server received. An error
+  `Response` returned with a nil error is sent as is, without the
+  `ErrorHandler`.
 - **`Server.Use` middleware wraps the method lookup.** It now runs for unknown
   methods, auth middleware included, and sees the Method not found error.
   Passing `next` a `Request` with another method reroutes the call; before, it

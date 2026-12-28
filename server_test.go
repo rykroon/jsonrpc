@@ -64,7 +64,7 @@ func TestNotificationUnknownMethodProducesNoResponse(t *testing.T) {
 
 func TestNilResultEncodesAsNull(t *testing.T) {
 	s := NewServer()
-	s.RegisterRaw("void", func(_ context.Context, _ Params) (jsontext.Value, error) {
+	s.Register("void", func(_ context.Context, _ Params) (jsontext.Value, error) {
 		return nil, nil
 	})
 
@@ -499,17 +499,17 @@ func TestRawWithHandlerValidation(t *testing.T) {
 	// Validation lives in the handler, next to the code that depends on it,
 	// and owns the full Error including structured Data. The decode above it
 	// only reports params that do not fit P.
-	add := Raw(func(_ context.Context, p addParams) (addResult, error) {
+	add := NewRequestHandler(func(_ context.Context, p addParams) (addResult, error) {
 		if p.A < 0 || p.B < 0 {
 			return addResult{}, withData(NewError(CodeInvalidParams, "operands must be non-negative"),
 				map[string]any{"a": p.A, "b": p.B}).Err()
 		}
 		return addResult{Sum: p.A + p.B}, nil
 	})
-	// A Raw value installs like any other RawHandler, per-method middleware
+	// It installs like any other RequestHandler, per-method middleware
 	// included.
 	var log []string
-	s.RegisterRaw("add", add, tagMiddleware("mw", &log))
+	s.RegisterRequestHandler("add", add, tagMiddleware("mw", &log))
 
 	c := NewClient(s.Sender())
 
@@ -585,7 +585,7 @@ func TestMiddlewareReplacementRequestDoesNotChangeResponseID(t *testing.T) {
 		}
 	})
 	var innerID ID
-	s.RegisterRaw("echo", func(context.Context, Params) (jsontext.Value, error) {
+	s.Register("echo", func(context.Context, Params) (jsontext.Value, error) {
 		return jsontext.Value(`true`), nil
 	}, func(next RequestHandler) RequestHandler {
 		return func(ctx context.Context, req Request) (Response, error) {
@@ -740,6 +740,39 @@ func TestMiddlewareResponse(t *testing.T) {
 	})
 }
 
+// TestHandlerRawJSON: Params and jsontext.Value make a Handler that neither
+// decodes its params nor builds a Go result.
+func TestHandlerRawJSON(t *testing.T) {
+	s := NewServer()
+	s.Register("echo", func(_ context.Context, p Params) (jsontext.Value, error) { return p.Bytes(), nil })
+
+	for params, want := range map[string]string{
+		`,"params":{"b":1.50,"a":[1]}`: `{"b":1.50,"a":[1]}`,
+		`,"params":[1,2]`:              `[1,2]`,
+		``:                             `null`,
+	} {
+		out, err := s.ServeMessage(context.Background(),
+			jsontext.Value(`{"jsonrpc":"2.0","method":"echo"`+params+`,"id":1}`))
+		require.NoError(t, err)
+		require.Equal(t, `{"jsonrpc":"2.0","result":`+want+`,"id":1}`, string(out))
+	}
+}
+
+// TestRegisterRequestHandlerForwards mounts one server's method on another.
+func TestRegisterRequestHandlerForwards(t *testing.T) {
+	outer := NewServer()
+	outer.RegisterRequestHandler("add", newTestServer(t).ServeRequest)
+
+	resp, err := outer.ServeRequest(context.Background(), NewRequest("add", mustParams(t, addParams{A: 2, B: 3}), IntID(1)))
+	require.NoError(t, err)
+	require.Equal(t, IntID(1), resp.ID())
+	require.JSONEq(t, `{"sum":5}`, string(resp.Result()))
+
+	resp, err = outer.ServeRequest(context.Background(), NewNotification("add", mustParams(t, addParams{A: 2, B: 3})))
+	require.NoError(t, err)
+	require.True(t, resp.IsZero())
+}
+
 type authKey struct{}
 
 func TestRegisterMiddlewareRunsBeforeDecode(t *testing.T) {
@@ -803,7 +836,7 @@ func TestRegisterRejectsEmptyName(t *testing.T) {
 		s.Register("", func(context.Context, struct{}) (int, error) { return 1, nil })
 	})
 	require.Panics(t, func() {
-		s.RegisterRaw("", func(context.Context, Params) (jsontext.Value, error) { return nil, nil })
+		s.RegisterRequestHandler("", func(context.Context, Request) (Response, error) { return Response{}, nil })
 	})
 }
 
@@ -984,7 +1017,7 @@ func TestDefaultDecoderOmittedParams(t *testing.T) {
 	s := NewServer()
 	var seen Params
 	called := false
-	s.RegisterRaw("probe", func(_ context.Context, params Params) (jsontext.Value, error) {
+	s.Register("probe", func(_ context.Context, params Params) (jsontext.Value, error) {
 		seen, called = params, true
 		return jsontext.Value(`"ok"`), nil
 	})
@@ -1172,11 +1205,11 @@ func TestSetOptionsPanicsAfterRegister(t *testing.T) {
 }
 
 func TestRawWithOptions(t *testing.T) {
-	// One method gets its own options through Raw + RegisterRaw; the server's
+	// One method gets its own options through NewRequestHandler; the server's
 	// options stay at their defaults, as the sibling method shows.
 	s := NewServer()
 	opts := json.JoinOptions(json.WithUnmarshalers(tempUnmarshaler(nil)), json.WithMarshalers(tempMarshaler))
-	s.RegisterRaw("strings", Raw(echoTemp, opts))
+	s.RegisterRequestHandler("strings", NewRequestHandler(echoTemp, opts))
 	s.Register("numbers", echoTemp)
 
 	out, err := s.ServeMessage(context.Background(),
@@ -1482,7 +1515,7 @@ func TestSetErrorHandlerPanics(t *testing.T) {
 
 func TestServeRejectsInvalidResult(t *testing.T) {
 	s := NewServer()
-	s.RegisterRaw("bad", func(context.Context, Params) (jsontext.Value, error) {
+	s.Register("bad", func(context.Context, Params) (jsontext.Value, error) {
 		return jsontext.Value(`{"a":`), nil
 	})
 

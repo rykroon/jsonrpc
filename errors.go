@@ -14,10 +14,10 @@ import (
 var ErrInvalidResponse = errors.New("jsonrpc: invalid response")
 
 // ParamsError reports params that do not fit what a method expects.
-// Params.Decode, Map, and Slice return it, and so does Raw, so middleware and
-// an ErrorHandler can match it with errors.AsType and reach the cause, usually
-// a *json.SemanticError. Check for it before FromError: the cause may itself
-// carry an Error, when P's unmarshaler returned one.
+// Params.Decode, Map, and Slice return it, as does NewRequestHandler, so
+// middleware and an ErrorHandler can match it with errors.AsType and reach the
+// cause, usually a *json.SemanticError. Check for it before FromError: the cause
+// may itself carry an Error, when P's unmarshaler returned one.
 type ParamsError struct {
 	Err error
 }

@@ -2,53 +2,42 @@ package jsonrpc
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 )
 
-// Handler is a typed method: decoded params P in, result R or an error out.
+// Handler is a typed method: decoded params P in, result R or an error out. For
+// undecoded params and a result that is already JSON, use Params as P and
+// jsontext.Value as R. Must be safe for concurrent use.
 type Handler[P, R any] func(context.Context, P) (R, error)
 
-// RawHandler is a method that takes its params undecoded and returns result
-// bytes or an error. A nil result is sent as null, and invalid JSON is an
-// error. Must be safe for concurrent use.
-type RawHandler func(ctx context.Context, params Params) (jsontext.Value, error)
-
 // RequestHandler serves a whole Request; it is what Middleware wraps.
-// Server.ServeRequest has this signature. Must be safe for concurrent use.
+// NewRequestHandler makes one from a Handler, and Server.ServeRequest is one.
+// One written by hand answers with NewSuccessResponse(result, req.ID()) and
+// reports a failure as an error. Must be safe for concurrent use.
 type RequestHandler func(ctx context.Context, req Request) (Response, error)
 
-// Raw adapts a Handler into a RawHandler, decoding params into P and encoding
-// R under opts. Absent params give the zero P; params that do not fit P are a
-// *ParamsError. The Handler's own errors pass through. Use it with
-// Server.RegisterRaw to give one method its own options.
-func Raw[P, R any](fn Handler[P, R], opts ...json.Options) RawHandler {
-	return func(ctx context.Context, params Params) (jsontext.Value, error) {
+// NewRequestHandler adapts a Handler into a RequestHandler, decoding params into
+// P and encoding R under opts. Absent params give the zero P; params that do not
+// fit P are a *ParamsError. The Handler's own errors pass through. Use it with
+// Server.RegisterRequestHandler to give one method its own options.
+//
+// A notification gets a Response too, so middleware can see the result;
+// Server.ServeRequest drops it.
+func NewRequestHandler[P, R any](fn Handler[P, R], opts ...json.Options) RequestHandler {
+	return func(ctx context.Context, req Request) (Response, error) {
 		var p P
-		if err := params.Decode(&p, opts...); err != nil {
-			return nil, err
+		if err := req.Params().Decode(&p, opts...); err != nil {
+			return Response{}, err
 		}
 		r, err := fn(ctx, p)
 		if err != nil {
-			return nil, err
-		}
-		out, err := json.Marshal(r, opts...)
-		if err != nil {
-			return nil, fmt.Errorf("encoding result: %w", err)
-		}
-		return out, nil
-	}
-}
-
-// requestHandler adapts h to a RequestHandler. A notification's result is
-// returned too, so middleware can see it; ServeRequest drops it.
-func requestHandler(h RawHandler) RequestHandler {
-	return func(ctx context.Context, req Request) (Response, error) {
-		result, err := h(ctx, req.Params())
-		if err != nil {
 			return Response{}, err
+		}
+		result, err := json.Marshal(r, opts...)
+		if err != nil {
+			return Response{}, fmt.Errorf("encoding result: %w", err)
 		}
 		return NewSuccessResponse(result, req.ID()), nil
 	}
@@ -69,9 +58,9 @@ func chain(h RequestHandler, mw []Middleware) RequestHandler {
 }
 
 // ErrorHandler turns any error into the Error sent back. ServeMessage calls it
-// once per failure, after all middleware; ServeRequest does not call it. req is zero
-// if nothing decoded and may be partial after a failed decode. It also runs for
-// notifications, so failures can be logged. Must be safe for concurrent use.
+// once per failure, after all middleware; ServeRequest does not call it. req is
+// zero if nothing decoded and may be partial after a failed decode. It also runs
+// for notifications, so failures can be logged. Must be safe for concurrent use.
 type ErrorHandler func(ctx context.Context, req Request, err error) Error
 
 // DefaultErrorHandler sends a *ParamsError as Invalid params with its cause's

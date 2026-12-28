@@ -95,7 +95,8 @@ s.Register("epoch", epoch) // any time.Time in epoch's result uses the marshaler
 ```
 
 `SetOptions` must be called before registering methods. To give one method
-its own options, adapt it yourself: `s.RegisterRaw("m", jsonrpc.Raw(fn, opts))`.
+its own options, adapt it yourself:
+`s.RegisterRequestHandler("m", jsonrpc.NewRequestHandler(fn, opts))`.
 The options cover the payload only; the JSON-RPC envelope always uses the
 package's own encoding. Error data takes options at construction:
 `NewError(code, msg).WithData(v, opts)`.
@@ -178,8 +179,9 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
 
 - `Server` — a method registry. `Register` installs a `Handler`
   (`func(ctx, P) (R, error)`), the normal way to write a method;
-  `RegisterRaw` installs a `RawHandler`, which receives its `Params`
-  undecoded and returns the result's bytes.
+  for raw JSON, `P` can be `Params` and `R` `jsontext.Value`.
+  `RegisterRequestHandler` installs a `RequestHandler`, which receives the
+  whole `Request` and returns the `Response`.
 - `Middleware` / `Server.Use` — compose auth, logging, and validation
   around handlers (per-method or server-wide).
 - `Client.Call` / `Client.Notify` — one-line method calls with params
@@ -253,10 +255,10 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   `ServeMessage` satisfies, mirroring `Sender` on the server side. Transports
   take one, so you can wrap a `Server` with message-level behaviour (logging
   raw traffic, per-message metrics) before mounting it.
-- `Raw` — the typed pipeline as a free function. `Raw(fn, opts...)` turns a
-  `Handler` into a `RawHandler` you can reuse, wrap in `Middleware` (e.g.
-  JSON schema validation with structured `Error.Data`), or give its own
-  options. Params that do not fit `P` are a `*ParamsError`, sent as Invalid
+- `NewRequestHandler` — the typed pipeline as a free function.
+  `NewRequestHandler(fn, opts...)` turns a `Handler` into a `RequestHandler`
+  you can reuse, wrap in `Middleware` (e.g. JSON schema validation with
+  structured `Error.Data`), or give its own options. Params that do not fit `P` are a `*ParamsError`, sent as Invalid
   params by default; whether the values are *acceptable* is the handler's call.
 - `jsonrpchttp` subpackage — `http.Handler` and `Sender` for the HTTP
   transport. The `Sender` POSTs each message and returns the reply body.

@@ -90,12 +90,18 @@
 //
 // # Server
 //
+// The server has three layers. ServeMessage and MessageServer work on encoded
+// messages, batches included; RequestHandler and Middleware on one decoded
+// Request and its Response; Handler on a method's params and result.
+//
 // Server is a registry of methods:
 //
 //   - Server.Register installs a Handler, func(context.Context, P) (R, error),
-//     under a method name. This is the normal way to write a method.
-//   - Server.RegisterRaw installs a RawHandler, which receives its Params
-//     undecoded and returns the result's bytes.
+//     under a method name. This is the normal way to write a method. For raw
+//     JSON, P can be Params and R jsontext.Value.
+//   - Server.RegisterRequestHandler installs a RequestHandler,
+//     func(context.Context, Request) (Response, error), for a method that needs
+//     the whole Request, or for forwarding to another server's ServeRequest.
 //   - Server.ServeMessage serves raw bytes, batches included, and turns every
 //     failure into an error response. Transports call this.
 //   - Server.ServeRequest serves one decoded Request and returns its failure as a
@@ -112,17 +118,17 @@
 //
 // The decode owns structural failure only: params that do not fit P are
 // a *ParamsError, sent as Invalid params by default. Params.Decode, Map, and
-// Slice return the same error, so a RawHandler can return it as is. Whether the values are
-// acceptable is the Handler's judgment, so validation lives there, not in
-// middleware that decodes twice.
+// Slice return the same error, so a handler can return it as is. Whether the
+// values are acceptable is the Handler's judgment, so validation lives there,
+// not in middleware that decodes twice.
 //
 // # Server middleware
 //
 // Middleware, func(RequestHandler) RequestHandler, is passed per method or
 // server-wide via Server.Use. A RequestHandler takes the whole Request and
-// returns a Response, so one middleware serves typed and raw methods alike and
-// can tell methods, ids, and notifications apart. Handlers see only their
-// params; middleware can pass them anything else through the context.
+// returns a Response, so one middleware serves every method and can tell
+// methods, ids, and notifications apart. Handlers see only their params;
+// middleware can pass them anything else through the context.
 //
 // Per-method middleware wraps only its method. Server-wide middleware wraps the
 // method lookup: it runs for unknown methods too, seeing the Method not found
@@ -135,12 +141,12 @@
 // the ErrorHandler. Next returns a notification's Response like any other, and
 // the server drops it.
 //
-// Raw is Register's typed pipeline as a free function, so a pre-decode hook
-// such as schema validation is Middleware registered with it.
+// NewRequestHandler is Register's typed pipeline as a free function, so a
+// pre-decode hook such as schema validation is Middleware around it.
 //
 // # Server errors
 //
-// Handler and RawHandler return a plain error, which passes through middleware
+// Handler and RequestHandler return a plain error, which passes through middleware
 // and Server.ServeRequest unconverted. Server.ServeMessage then hands every
 // failure, notifications included, to the ErrorHandler installed with
 // Server.SetErrorHandler, which decides the Error the client sees. It runs once
@@ -173,7 +179,7 @@
 // and R into the result. json.WithUnmarshalers and json.WithMarshalers give a
 // method's types a wire form they do not define themselves. Options are
 // captured at registration, so SetOptions runs before any Register; for one
-// method use Raw(fn, opts) with RegisterRaw.
+// method use NewRequestHandler(fn, opts) with RegisterRequestHandler.
 //
 // The options never reach the envelope. Its wire form is fixed by the spec,
 // so the server always encodes Request and Response its own way, and a

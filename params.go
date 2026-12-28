@@ -66,8 +66,8 @@ func (p Params) Bytes() jsontext.Value {
 }
 
 // Decode unmarshals the params into into under opts. Absent params leave into
-// untouched, as typed handlers do. A failure is a *ParamsError, so a RawHandler
-// can return it as is.
+// untouched, as typed handlers do. A failure is a *ParamsError, so a handler can
+// return it as is.
 func (p Params) Decode(into any, opts ...json.Options) error {
 	if p.IsZero() {
 		return nil

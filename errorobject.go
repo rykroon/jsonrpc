@@ -75,7 +75,7 @@ func (e Error) DecodeData(into any, opts ...json.Options) error {
 	return json.Unmarshal(e.data, into, opts...)
 }
 
-// Err returns e as an error, for returning from a Handler, RawHandler, or
+// Err returns e as an error, for returning from a Handler, RequestHandler, or
 // Middleware. FromError recovers e from it.
 func (e Error) Err() error {
 	return &rpcError{e}

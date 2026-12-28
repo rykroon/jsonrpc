@@ -52,7 +52,8 @@ func (s *Server) Use(mw ...Middleware) {
 
 // SetOptions installs json/v2 options for params into P and R into the result,
 // never the envelope. Later calls replace earlier ones. Panics once any method
-// is registered; for one method use Raw(fn, opts) with RegisterRaw.
+// is registered; for one method use NewRequestHandler(fn, opts) with
+// RegisterRequestHandler.
 func (s *Server) SetOptions(opts ...json.Options) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -106,16 +107,16 @@ func (s *Server) SetBatchMode(m BatchMode) {
 	s.batchMode = m
 }
 
-// RegisterRaw installs h under name, wrapped with mw (mw[0] outermost), which
-// runs inside the server-wide middleware. Panics if name is taken or empty.
-func (s *Server) RegisterRaw(name string, h RawHandler, mw ...Middleware) {
+// RegisterRequestHandler installs h under name, wrapped with mw (mw[0]
+// outermost), which runs inside the server-wide middleware. Panics if name is taken or empty.
+func (s *Server) RegisterRequestHandler(name string, h RequestHandler, mw ...Middleware) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.registerRaw(name, h, mw)
+	s.register(name, h, mw)
 }
 
-// registerRaw is RegisterRaw with mu held.
-func (s *Server) registerRaw(name string, h RawHandler, mw []Middleware) {
+// register is RegisterRequestHandler with mu held.
+func (s *Server) register(name string, h RequestHandler, mw []Middleware) {
 	// ServeRequest rejects an empty method before the lookup, so such a handler could
 	// never run.
 	if name == "" {
@@ -124,14 +125,15 @@ func (s *Server) registerRaw(name string, h RawHandler, mw []Middleware) {
 	if _, dup := s.methods[name]; dup {
 		panic(fmt.Sprintf("jsonrpc: method %q already registered", name))
 	}
-	s.methods[name] = chain(requestHandler(h), mw)
+	s.methods[name] = chain(h, mw)
 }
 
-// Register installs Raw(fn, s.opts) under name; see RegisterRaw.
+// Register installs fn under name with the server's options; see
+// NewRequestHandler and RegisterRequestHandler.
 func (s *Server) Register[P, R any](name string, fn Handler[P, R], mw ...Middleware) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.registerRaw(name, Raw(fn, s.opts), mw)
+	s.register(name, NewRequestHandler(fn, s.opts), mw)
 }
 
 // ServeRequest serves one request through the server-wide middleware. A failure

@@ -228,9 +228,9 @@ func TestParamsAsRawMessagePassThrough(t *testing.T) {
 	require.Equal(t, 15, got.Sum)
 }
 
-// TestRawHandlerParamsErrors: a RawHandler returning Params' own error blames
-// the client, as a typed handler does.
-func TestRawHandlerParamsErrors(t *testing.T) {
+// TestHandlerReturnsParamsErrors: a handler returning Params' own error blames
+// the client, as the typed decode does.
+func TestHandlerReturnsParamsErrors(t *testing.T) {
 	for name, tc := range map[string]struct {
 		decode func(Params) error
 		params string
@@ -242,7 +242,7 @@ func TestRawHandlerParamsErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var got error
 			s := NewServer()
-			s.RegisterRaw("m", func(_ context.Context, p Params) (jsontext.Value, error) {
+			s.Register("m", func(_ context.Context, p Params) (jsontext.Value, error) {
 				got = tc.decode(p)
 				return nil, got
 			})
