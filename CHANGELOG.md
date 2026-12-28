@@ -80,19 +80,20 @@ version is 0, minor releases may carry breaking changes.
 
   Middleware that uses `FromError` to spot bad params needs the same change.
   `DefaultErrorHandler` does this already, so its responses are unchanged.
-- **`Server.Serve` returns a Go error** and no longer runs the `ErrorHandler`:
+- **`Server.Serve` is now `Server.ServeRequest`.** It returns a Go error and no
+  longer runs the `ErrorHandler`:
 
   ```go
   // Before
   Serve(ctx context.Context, req Request) Response
   // After
-  Serve(ctx context.Context, req Request) (Response, error)
+  ServeRequest(ctx context.Context, req Request) (Response, error)
   ```
 
   The error is the one the handler or middleware returned, notifications
   included, and the `Response` is then zero. `ServeMessage` runs the
   `ErrorHandler` once per failure and still answers in-band. A direct caller of
-  `Serve` that needs an error reply builds it with
+  `ServeRequest` that needs an error reply builds it with
   `NewErrorResponse(DefaultErrorHandler(ctx, req, err), req.ID())`, or its own
   handler.
 - **A notification for an unknown method reaches the `ErrorHandler`**, so it can

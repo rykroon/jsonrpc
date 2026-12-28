@@ -236,14 +236,14 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   one of `Result()` and `Error()` is set, and `ID()` is always present.
   `e, ok := resp.Error()` tells the two apart, and `DecodeResult` unmarshals a
   successful result into a target. The zero `Response` means no response
-  (`Serve` and `Client.Send` return it for a notification); check `IsZero()`.
+  (`ServeRequest` and `Client.Send` return it for a notification); check `IsZero()`.
   `NewSuccessResponse` / `NewErrorResponse` normalize an empty result or id to
   JSON null, and it writes itself in canonical form with `MarshalJSONTo` and
   reads itself with `UnmarshalJSONFrom`, so any `json.Unmarshal` into one
   checks the spec's invariants; the `Client` decodes every reply that way.
 - `DecodeResponses` — parse a batch reply off the wire into a
   `ResponseBatch`, applying those same checks element by element.
-- `Server.Serve` — dispatches one decoded `Request` and returns its failure as
+- `Server.ServeRequest` — dispatches one decoded `Request` and returns its failure as
   the original Go error, without running the `ErrorHandler`. For callers that
   decode requests or shape errors themselves.
 - `Server.ServeMessage` — byte-level entry point for transports that

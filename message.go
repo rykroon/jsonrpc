@@ -56,7 +56,7 @@ func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontex
 
 // decodeAndServe decodes one encoded request, a whole message or one batch
 // element, and serves it. It is where a request's error, from the decode or
-// from Serve, goes to the ErrorHandler and becomes an error Response.
+// from ServeRequest, goes to the ErrorHandler and becomes an error Response.
 func (s *Server) decodeAndServe(ctx context.Context, data jsontext.Value) Response {
 	var req Request
 	// No s.opts: server options never apply to the envelope.

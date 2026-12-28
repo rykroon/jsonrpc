@@ -53,7 +53,7 @@ func TestNotificationUnknownMethodProducesNoResponse(t *testing.T) {
 	resp, err := s.ServeRequest(context.Background(), NewNotification("missing", Params{}))
 	require.True(t, resp.IsZero())
 	requireCode(t, CodeMethodNotFound, err)
-	require.Empty(t, seen, "Serve does not run the ErrorHandler")
+	require.Empty(t, seen, "ServeRequest does not run the ErrorHandler")
 
 	out, err := s.ServeMessage(context.Background(), []byte(`{"jsonrpc":"2.0","method":"missing"}`))
 	require.NoError(t, err)
@@ -144,7 +144,7 @@ func TestServeReturnsResponseShapes(t *testing.T) {
 func TestServeReturnsTheOriginalError(t *testing.T) {
 	s := NewServer()
 	s.SetErrorHandler(func(context.Context, Request, error) Error {
-		t.Error("Serve ran the ErrorHandler")
+		t.Error("ServeRequest ran the ErrorHandler")
 		return Error{}
 	})
 	s.Register("lookup", func(context.Context, struct{}) (any, error) { return nil, errDBUnavailable })
@@ -795,7 +795,7 @@ func TestMiddlewareOrdering(t *testing.T) {
 	require.Equal(t, []string{"server1", "server2", "method1", "method2", "handler"}, log)
 }
 
-// TestRegisterRejectsEmptyName: Serve rejects method "" as a missing method
+// TestRegisterRejectsEmptyName: ServeRequest rejects method "" as a missing method
 // before the map lookup, so an empty registration is unreachable code.
 func TestRegisterRejectsEmptyName(t *testing.T) {
 	s := NewServer()
@@ -856,8 +856,8 @@ func TestDuplicateMemberNamesRejected(t *testing.T) {
 		require.Equal(t, CodeInvalidRequest, resp.error.Code())
 	})
 
-	t.Run("duplicate params via Serve go through the typed decode", func(t *testing.T) {
-		// A transport calling Serve directly may not have tokenized params;
+	t.Run("duplicate params via ServeRequest go through the typed decode", func(t *testing.T) {
+		// A transport calling ServeRequest directly may not have tokenized params;
 		// the typed pipeline still rejects duplicates, as a ParamsError.
 		_, err := s.ServeRequest(context.Background(), Request{
 			jsonrpc: Version,
@@ -1020,7 +1020,7 @@ func TestDecodeErrorEchoesRecoveredID(t *testing.T) {
 	})
 
 	t.Run("wrong version still echoes the id", func(t *testing.T) {
-		// The version verdict belongs to Serve precisely so the id survives.
+		// The version verdict belongs to ServeRequest precisely so the id survives.
 		out, err := s.ServeMessage(context.Background(),
 			[]byte(`{"jsonrpc":"1.0","method":"add","id":9}`))
 		require.NoError(t, err)
@@ -1070,7 +1070,7 @@ func TestSetOptionsDoesNotReachTheEnvelope(t *testing.T) {
 		]`, string(out))
 	})
 
-	t.Run("a message that never reaches Serve", func(t *testing.T) {
+	t.Run("a message that never reaches ServeRequest", func(t *testing.T) {
 		code, _, _ := decodeError(t, s, `{`)
 		require.Equal(t, CodeParseError, code)
 	})
