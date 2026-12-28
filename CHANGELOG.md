@@ -21,6 +21,12 @@ version is 0, minor releases may carry breaking changes.
   be wrapped with message-level behaviour before it is mounted.
   `Handler{Server: s}` compiles unchanged; only code that read the field back
   as a `*jsonrpc.Server` must assert it.
+- **`ParamsError`** reports params that do not fit what a method expects.
+  `Params.Decode`, `Map`, and `Slice` return it, so a handler that returns
+  their error now answers Invalid params, not Internal error. `Register`'s own
+  decode returns it too, instead of an `Error` holding only
+  the text, so middleware and an `ErrorHandler` can reach the underlying
+  `*json.SemanticError` or `*jsontext.SyntacticError`.
 - **`Server.SetMaxBatchSize`** caps the elements in one batch. A larger batch
   is answered with a single Invalid Request error (null id, through the
   ErrorHandler) and no handler runs. The default is the new
@@ -37,6 +43,69 @@ version is 0, minor releases may carry breaking changes.
 
 ### Changed
 
+- **`RequestHandler` replaces `RawHandler`**, and `Middleware` wraps it. It
+  returns a whole `Response` instead of the result's bytes:
+
+  ```go
+  // Before
+  type RawHandler func(ctx context.Context, req Request) (jsontext.Value, error)
+  type Middleware func(next RawHandler) RawHandler
+  // After
+  type RequestHandler func(ctx context.Context, req Request) (Response, error)
+  type Middleware func(next RequestHandler) RequestHandler
+  ```
+
+  | Before | After |
+  | --- | --- |
+  | `Raw(fn, opts...)` | `NewRequestHandler(fn, opts...)` |
+  | `s.RegisterRaw(name, h, mw...)` | `s.RegisterRequestHandler(name, h, mw...)` |
+  | `return result, nil` | `return NewSuccessResponse(result, req.ID()), nil` |
+  | `return nil, err` | `return Response{}, err` |
+
+  A raw method that needs only its params can instead be a typed `Handler`:
+  `s.Register(name, func(ctx context.Context, p jsonrpc.Params) (jsontext.Value, error) {...})`.
+
+  The reply keeps the id of the request the server received. An error
+  `Response` returned with a nil error is sent as is, without the
+  `ErrorHandler`.
+- **`Server.Use` middleware wraps the method lookup.** It now runs for unknown
+  methods, auth middleware included, and sees the Method not found error.
+  Passing `next` a `Request` with another method reroutes the call; before, it
+  had no effect on dispatch. The middleware wraps the server once rather than
+  each method, so state in its closure is shared by all methods.
+- **Custom `ErrorHandler`s must check for `*ParamsError`.** Bad params no longer
+  carry an `Error`, so a handler that calls `FromError` and sends anything else
+  as an Internal error now reports them as -32603, not -32602. Add this check
+  before `FromError`:
+
+  ```go
+  if pe, ok := errors.AsType[*jsonrpc.ParamsError](err); ok {
+      return jsonrpc.NewError(jsonrpc.CodeInvalidParams, pe.Err.Error())
+  }
+  ```
+
+  Middleware that uses `FromError` to spot bad params needs the same change.
+  `DefaultErrorHandler` does this already, so its responses are unchanged.
+- **`Server.Serve` is now `Server.ServeRequest`.** It returns a Go error and no
+  longer runs the `ErrorHandler`:
+
+  ```go
+  // Before
+  Serve(ctx context.Context, req Request) Response
+  // After
+  ServeRequest(ctx context.Context, req Request) (Response, error)
+  ```
+
+  The error is the one the handler or middleware returned, notifications
+  included, and the `Response` is then zero. `ServeMessage` runs the
+  `ErrorHandler` once per failure and still answers in-band. A direct caller of
+  `ServeRequest` that needs an error reply builds it with
+  `NewErrorResponse(DefaultErrorHandler(ctx, req, err), req.ID())`, or its own
+  handler.
+- **A notification for an unknown method reaches the `ErrorHandler`**, so it can
+  be logged. It was silently skipped; there is still no reply.
+- **A result that fails to encode** has "encoding result: " before its message.
+  It is still an Internal error.
 - **`DecodeResponses` returns a `ResponseBatch`** instead of `[]Response`.
   Code that assigns the result to a `[]Response` still compiles.
 - **`Sender` now moves bytes.** The Client encodes every request and decodes

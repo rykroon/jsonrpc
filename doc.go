@@ -12,7 +12,7 @@
 // Response holds one of two shapes: exactly one of Result and Error is set,
 // and ID is always present. NewSuccessResponse and NewErrorResponse normalize
 // an empty result or id to JSON null. The zero Response means no response:
-// Server.Serve returns it for a notification, and IsZero detects it.
+// Server.ServeRequest returns it for a notification, and IsZero detects it.
 //
 // Response.Result and Error.Data are jsontext.Value because the spec leaves
 // their types open; both return copies, so the bytes a Response or Error holds
@@ -90,15 +90,22 @@
 //
 // # Server
 //
+// The server has three layers. ServeMessage and MessageServer work on encoded
+// messages, batches included; RequestHandler and Middleware on one decoded
+// Request and its Response; Handler on a method's params and result.
+//
 // Server is a registry of methods:
 //
 //   - Server.Register installs a Handler, func(context.Context, P) (R, error),
-//     under a method name. This is the normal way to write a method.
-//   - Server.RegisterRaw installs a RawHandler, which receives the Request
-//     with its Params undecoded.
-//   - Server.Serve dispatches one decoded Request. Server.ServeMessage parses
-//     raw bytes first, batches included, for transports like WebSocket or
-//     stdio; HTTP adapters that want parse failures as HTTP 400 call Serve.
+//     under a method name. This is the normal way to write a method. For raw
+//     JSON, P can be Params and R jsontext.Value.
+//   - Server.RegisterRequestHandler installs a RequestHandler,
+//     func(context.Context, Request) (Response, error), for a method that needs
+//     the whole Request, or for forwarding to another server's ServeRequest.
+//   - Server.ServeMessage serves raw bytes, batches included, and turns every
+//     failure into an error response. Transports call this.
+//   - Server.ServeRequest serves one decoded Request and returns its failure as a
+//     Go error, for callers that decode requests or shape errors themselves.
 //
 // MessageServer is the one-method interface ServeMessage satisfies, the
 // server-side mirror of Sender. Transports such as jsonrpchttp.Handler take a
@@ -110,34 +117,55 @@
 // scalar. Omitted params yield the zero P without consulting any unmarshaler.
 //
 // The decode owns structural failure only: params that do not fit P are
-// Invalid params. Whether the values are acceptable is the Handler's
-// judgment, so validation lives there, not in middleware that decodes twice.
+// a *ParamsError, sent as Invalid params by default. Params.Decode, Map, and
+// Slice return the same error, so a handler can return it as is. Whether the
+// values are acceptable is the Handler's judgment, so validation lives there,
+// not in middleware that decodes twice.
 //
 // # Server middleware
 //
-// Middleware, func(RawHandler) RawHandler, is passed per method or
-// server-wide via Server.Use. It works on the raw layer, so one middleware
-// serves typed and raw methods alike. It sees the whole Request, so
-// server-wide middleware can tell methods, ids, and notifications apart.
+// Middleware, func(RequestHandler) RequestHandler, is passed per method or
+// server-wide via Server.Use. A RequestHandler takes the whole Request and
+// returns a Response, so one middleware serves every method and can tell
+// methods, ids, and notifications apart. Handlers see only their params;
+// middleware can pass them anything else through the context.
 //
-// Raw is Register's typed pipeline as a free function, so a pre-decode hook
-// such as schema validation is Middleware around Raw(fn).
+// Per-method middleware wraps only its method. Server-wide middleware wraps the
+// method lookup: it runs for unknown methods too, seeing the Method not found
+// error, and can reroute a call by passing next a Request with another method.
+// Invalid requests are rejected before any middleware runs.
+//
+// To replace a result, return NewSuccessResponse(result, req.ID()). The reply
+// always carries the id of the request the server received. Report a failure as
+// an error; an error Response returned with a nil error is sent as is, without
+// the ErrorHandler. Next returns a notification's Response like any other, and
+// the server drops it.
+//
+// NewRequestHandler is Register's typed pipeline as a free function, so a
+// pre-decode hook such as schema validation is Middleware around it.
 //
 // # Server errors
 //
-// Handler and RawHandler return a plain error. Every failure the server
-// reports, notifications included, goes to the ErrorHandler installed with
-// Server.SetErrorHandler, which decides the Error the client sees. To report
-// a specific Error from a handler, return its Err:
+// Handler and RequestHandler return a plain error, which passes through middleware
+// and Server.ServeRequest unconverted. Server.ServeMessage then hands every
+// failure, notifications included, to the ErrorHandler installed with
+// Server.SetErrorHandler, which decides the Error the client sees. It runs once
+// per failure, last, like an outermost middleware. A direct caller of
+// ServeRequest gets the Go error instead and converts it itself. To report a
+// specific Error from a handler, return its Err:
 //
 //	return nil, jsonrpc.NewError(-32004, "user not found").Err()
 //
 // DefaultErrorHandler sends an error carrying an Error verbatim, so returning
-// one names the code, message, and Data yourself, and reports anything else as
-// an Internal error carrying its message. A server that must not leak
-// internals installs its own:
+// one names the code, message, and Data yourself. It sends a *ParamsError as
+// Invalid params, and anything else as an Internal error carrying its message.
+// A server that must not leak internals installs its own, checking for
+// *ParamsError before FromError:
 //
 //	s.SetErrorHandler(func(ctx context.Context, req jsonrpc.Request, err error) jsonrpc.Error {
+//		if pe, ok := errors.AsType[*jsonrpc.ParamsError](err); ok {
+//			return jsonrpc.NewError(jsonrpc.CodeInvalidParams, pe.Err.Error())
+//		}
 //		if e, ok := jsonrpc.FromError(err); ok {
 //			return e // a classified failure is already client-safe
 //		}
@@ -151,7 +179,7 @@
 // and R into the result. json.WithUnmarshalers and json.WithMarshalers give a
 // method's types a wire form they do not define themselves. Options are
 // captured at registration, so SetOptions runs before any Register; for one
-// method use Raw(fn, opts) with RegisterRaw.
+// method use NewRequestHandler(fn, opts) with RegisterRequestHandler.
 //
 // The options never reach the envelope. Its wire form is fixed by the spec,
 // so the server always encodes Request and Response its own way, and a

@@ -2,7 +2,7 @@
 // serves a jsonrpc.MessageServer, such as a *jsonrpc.Server, and Sender POSTs
 // each message to a URL. JSON-RPC errors, parse errors included, are returned
 // with HTTP 200; notifications get 204 No Content. For HTTP-level parse
-// failures, write a handler that calls (*jsonrpc.Server).Serve.
+// failures, write a handler that calls (*jsonrpc.Server).ServeRequest.
 package jsonrpchttp
 
 import (

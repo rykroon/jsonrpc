@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -225,4 +226,31 @@ func TestParamsAsRawMessagePassThrough(t *testing.T) {
 	var got addResult
 	require.NoError(t, resp.DecodeResult(&got))
 	require.Equal(t, 15, got.Sum)
+}
+
+// TestHandlerReturnsParamsErrors: a handler returning Params' own error blames
+// the client, as the typed decode does.
+func TestHandlerReturnsParamsErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		decode func(Params) error
+		params string
+	}{
+		"Decode": {func(p Params) error { var v struct{ A int }; return p.Decode(&v) }, `{"A":"x"}`},
+		"Map":    {func(p Params) error { _, err := p.Map(); return err }, `[1]`},
+		"Slice":  {func(p Params) error { _, err := p.Slice(); return err }, `{"a":1}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got error
+			s := NewServer()
+			s.Register("m", func(_ context.Context, p Params) (jsontext.Value, error) {
+				got = tc.decode(p)
+				return nil, got
+			})
+			code, msg, _ := decodeError(t, s, `{"jsonrpc":"2.0","method":"m","params":`+tc.params+`,"id":1}`)
+			require.Equal(t, CodeInvalidParams, code)
+			pe, ok := errors.AsType[*ParamsError](got)
+			require.True(t, ok, "got %T", got)
+			require.Equal(t, pe.Err.Error(), msg)
+		})
+	}
 }

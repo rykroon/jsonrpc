@@ -34,7 +34,7 @@ The sender interface is designed to send a request over a specific transport. (H
 The client encapsulates everything needed for sending a jsonrpc request, including the sender.
 
 ## Server Side
-A server can register methods. Method handlers can be in the form of a "Typed" Handler or a RawHandler.
+A server can register methods. Method handlers can be in the form of a "Typed" Handler or a RequestHandler.
 
-A RawHandler passes the Params and expects a jsontext.Value for the result.
+A RequestHandler takes the whole Request and returns a Response. Middleware wraps a RequestHandler; Server.Use middleware wraps the whole dispatch, including the method lookup.
 A typed Handler passes P any (The Params type) and expects T any (The Result type.)

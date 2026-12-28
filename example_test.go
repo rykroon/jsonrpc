@@ -23,7 +23,11 @@ func ExampleServer() {
 	})
 
 	params, _ := jsonrpc.NewParams(jsontext.Value(`{"a":2,"b":3}`))
-	resp := s.Serve(context.Background(), jsonrpc.NewRequest("add", params, jsonrpc.IntID(1)))
+	resp, err := s.ServeRequest(context.Background(), jsonrpc.NewRequest("add", params, jsonrpc.IntID(1)))
+	if err != nil {
+		fmt.Println("add failed:", err)
+		return
+	}
 	out, _ := json.Marshal(resp)
 	fmt.Println(string(out))
 	// Output: {"jsonrpc":"2.0","result":5,"id":1}
@@ -153,16 +157,16 @@ func ExampleClient_SendBatch() {
 // the typed pipeline.
 func ExampleMiddleware() {
 	// logging knows nothing about the handler's parameter or result types. The
-	// returned func literal converts to RawHandler with no cast.
-	logging := func(next jsonrpc.RawHandler) jsonrpc.RawHandler {
-		return func(ctx context.Context, req jsonrpc.Request) (jsontext.Value, error) {
+	// returned func literal converts to RequestHandler with no cast.
+	logging := func(next jsonrpc.RequestHandler) jsonrpc.RequestHandler {
+		return func(ctx context.Context, req jsonrpc.Request) (jsonrpc.Response, error) {
 			fmt.Printf("calling %s with params: %s\n", req.Method(), req.Params())
 			return next(ctx, req)
 		}
 	}
 
 	s := jsonrpc.NewServer()
-	s.Use(logging) // applied to every method
+	s.Use(logging) // applied to every request
 	s.Register("add", func(_ context.Context, p struct {
 		A int `json:"a"`
 		B int `json:"b"`
@@ -256,11 +260,15 @@ func ExampleClient_SetOptions() {
 }
 
 // ExampleServer_SetErrorHandler keeps an unclassified failure's detail off the
-// wire. Errors the library classified carry a jsonrpc.Error and are already
-// safe to send; anything else becomes a fixed message.
+// wire. Params that did not decode are a *ParamsError, checked first; an error
+// carrying a jsonrpc.Error is already safe to send; anything else becomes a
+// fixed message.
 func ExampleServer_SetErrorHandler() {
 	s := jsonrpc.NewServer()
 	s.SetErrorHandler(func(_ context.Context, req jsonrpc.Request, err error) jsonrpc.Error {
+		if pe, ok := errors.AsType[*jsonrpc.ParamsError](err); ok {
+			return jsonrpc.NewError(jsonrpc.CodeInvalidParams, pe.Err.Error())
+		}
 		if e, ok := jsonrpc.FromError(err); ok {
 			return e
 		}
