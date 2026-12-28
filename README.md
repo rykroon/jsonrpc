@@ -122,6 +122,9 @@ by the spec, so the client encodes it its own way and ignores the options.
 Everything that can fail returns a plain `error`. A handler's error passes
 through middleware and `Server.ServeRequest` unconverted; `Server.ServeMessage` then
 gives it to the server's `ErrorHandler`, which decides what the client sees.
+A message that never decodes into a `Request` (malformed JSON, an invalid
+request object, an empty or oversized batch) skips the `ErrorHandler`; the
+server answers it with a Parse error or Invalid Request itself.
 
 `jsonrpc.Error` is the error object as plain data — an immutable value,
 compared by `Code()` rather than `==` — and does not implement `error`, much
@@ -201,8 +204,8 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   `ResponseBatch.Get(id)`, or `DecodeResult(id, &out)` to decode one the way
   `Call` does. A batch the server rejects as a whole comes back as an error
   `FromError` understands.
-- `Server.SetErrorHandler` — one place to decide what every failure looks
-  like on the wire: sanitize messages, remap codes, attach `Data`, log the
+- `Server.SetErrorHandler` — one place to decide what every failed request
+  looks like on the wire: sanitize messages, remap codes, attach `Data`, log the
   cause. Also called for notification failures, which send no reply.
 - `Server.SetOptions` — install json/v2 options (e.g. `json.WithMarshalers`,
   `json.WithUnmarshalers`) that control how every method's params are
@@ -233,7 +236,7 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
 - `Request` — an immutable value read through `Method()`, `Params()`, and
   `ID()`. It decodes itself with `UnmarshalJSONFrom`, so the envelope
   check applies to any `json.Unmarshal` into one, not only the ones a `Server`
-  drives.
+  drives. Valid JSON that is not a valid request is an `*InvalidRequestError`.
 - `Response` — an immutable value for both shapes the spec allows: exactly
   one of `Result()` and `Error()` is set, and `ID()` is always present.
   `e, ok := resp.Error()` tells the two apart, and `DecodeResult` unmarshals a

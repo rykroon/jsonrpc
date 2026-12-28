@@ -26,6 +26,22 @@ func (e *ParamsError) Error() string { return "invalid params: " + e.Err.Error()
 
 func (e *ParamsError) Unwrap() error { return e.Err }
 
+// InvalidRequestError reports valid JSON that is not a valid request.
+// Request.UnmarshalJSONFrom returns it; match it with errors.AsType. Malformed
+// JSON is reported as a *jsontext.SyntacticError instead. A Server answers it
+// with Invalid Request itself, without the ErrorHandler.
+type InvalidRequestError struct {
+	Err error
+}
+
+func (e *InvalidRequestError) Error() string { return "invalid request: " + e.Err.Error() }
+
+func (e *InvalidRequestError) Unwrap() error { return e.Err }
+
+func invalidRequest(msg string) error {
+	return &InvalidRequestError{Err: errors.New(msg)}
+}
+
 // invalidResponse wraps ErrInvalidResponse with a detail.
 func invalidResponse(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrInvalidResponse}, args...)...)

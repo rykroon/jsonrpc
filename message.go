@@ -28,9 +28,13 @@ var _ MessageServer = (*Server)(nil)
 
 // ServeMessage decodes one message, a request or a batch, serves it, and
 // returns the response bytes, or nil if there is nothing to send (only
-// notifications). An empty or oversized batch is one Invalid Request. Every
-// failure goes through the ErrorHandler and is returned in-band; the error
-// return is for marshaling failures.
+// notifications). Every failure is answered in-band; the error return is for
+// marshaling failures.
+//
+// The ErrorHandler decides the reply to an error from ServeRequest. A message
+// that does not decode never becomes a Request, so it skips the ErrorHandler:
+// malformed JSON is a Parse error, and an invalid request object or an empty or
+// oversized batch is an Invalid Request.
 //
 // Handler panics are not recovered. Under BatchConcurrent, a panic is
 // re-raised on the caller's goroutine once the other elements finish.
@@ -45,7 +49,7 @@ func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontex
 	elems, err := s.splitBatch(data)
 	if err != nil {
 		// A batch-level failure has no request to blame and no id to echo.
-		return marshalResponse(s.errorResponse(ctx, Request{}, err))
+		return marshalResponse(NewErrorResponse(messageError(err), ID{}))
 	}
 	responses := s.serveBatch(ctx, elems)
 	if len(responses) == 0 {
@@ -55,32 +59,27 @@ func (s *Server) ServeMessage(ctx context.Context, data jsontext.Value) (jsontex
 }
 
 // decodeAndServe decodes one encoded request, a whole message or one batch
-// element, and serves it. It is where a request's error, from the decode or
-// from ServeRequest, goes to the ErrorHandler and becomes an error Response.
+// element, and serves it. A decode failure is answered directly; an error from
+// ServeRequest goes to the ErrorHandler.
 func (s *Server) decodeAndServe(ctx context.Context, data jsontext.Value) Response {
 	var req Request
 	// No s.opts: server options never apply to the envelope.
 	if err := json.Unmarshal(data, &req); err != nil {
 		// An id read before the failure lets the client correlate.
-		return s.errorResponse(ctx, req, classifyDecodeError(err).Err())
+		return NewErrorResponse(messageError(err), req.ID())
 	}
 	resp, err := s.ServeRequest(ctx, req)
 	if err == nil {
 		return resp
 	}
+	// Runs even for a notification, which gets no reply, so it can log.
+	rpcErr := s.handleError(ctx, req, err)
 	// Only a valid request without an id is a notification; an invalid one is
 	// answered with a null id.
 	if req.IsNotification() && checkRequest(req) == nil {
-		// No reply, but the ErrorHandler still runs so it can log.
-		s.handleError(ctx, req, err)
 		return Response{}
 	}
-	return s.errorResponse(ctx, req, err)
-}
-
-// errorResponse runs the ErrorHandler and builds the reply to req from it.
-func (s *Server) errorResponse(ctx context.Context, req Request, err error) Response {
-	return NewErrorResponse(s.handleError(ctx, req, err), req.ID())
+	return NewErrorResponse(rpcErr, req.ID())
 }
 
 // handleError runs the ErrorHandler.
@@ -91,20 +90,17 @@ func (s *Server) handleError(ctx context.Context, req Request, err error) Error 
 	return h(ctx, req, err)
 }
 
-// classifyDecodeError: an Error wins; malformed JSON is a Parse error; the
-// rest is Invalid Request.
-func classifyDecodeError(err error) Error {
-	if e, ok := FromError(err); ok {
-		return e
-	}
-	if isSyntaxError(err) {
-		return NewError(CodeParseError, err.Error())
+// messageError gives the Error for a message that did not decode: Invalid
+// Request for an *InvalidRequestError, otherwise a Parse error.
+func messageError(err error) Error {
+	if ire, ok := errors.AsType[*InvalidRequestError](err); ok {
+		return NewError(CodeInvalidRequest, ire.Err.Error())
 	}
 	// Drop json/v2's *SemanticError framing; the client wants the cause.
 	if se, ok := errors.AsType[*json.SemanticError](err); ok && se.Err != nil {
 		err = se.Err
 	}
-	return NewError(CodeInvalidRequest, err.Error())
+	return NewError(CodeParseError, err.Error())
 }
 
 // marshalResponse returns no bytes on failure rather than a partial buffer.

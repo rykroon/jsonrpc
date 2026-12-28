@@ -37,12 +37,15 @@
 //
 // The decode enforces what the spec requires and no more: members the spec
 // does not define are ignored, in the envelope and inside params alike.
-// Duplicate member names anywhere are Invalid Request under json/v2's
+// Duplicate member names anywhere are an invalid request under json/v2's
 // defaults, which the Server uses; encoding/json v1 accepts them. Per the spec
 // params must be structured when present, so "params":null is rejected; a
 // request with no parameters omits the member, as NewParams(nil) does.
 // NewParams holds the sending side to the same rule, so a request the far end
 // would reject is not built in the first place.
+//
+// Unmarshaling into a Request reports valid JSON that is not a valid request as
+// an *InvalidRequestError, and malformed JSON as a *jsontext.SyntacticError.
 //
 // Unmarshal refuses a response holding both result and error, or neither. The
 // response encode writes the canonical object (version, result or error, id)
@@ -148,11 +151,17 @@
 //
 // Handler and RequestHandler return a plain error, which passes through middleware
 // and Server.ServeRequest unconverted. Server.ServeMessage then hands every
-// failure, notifications included, to the ErrorHandler installed with
-// Server.SetErrorHandler, which decides the Error the client sees. It runs once
-// per failure, last, like an outermost middleware. A direct caller of
-// ServeRequest gets the Go error instead and converts it itself. To report a
-// specific Error from a handler, return its Err:
+// error from ServeRequest, notifications included, to the ErrorHandler installed
+// with Server.SetErrorHandler, which decides the Error the client sees. It runs
+// once per failure, last, like an outermost middleware. A direct caller of
+// ServeRequest gets the Go error instead and converts it itself.
+//
+// The ErrorHandler works on requests, not messages. Malformed JSON, an invalid
+// request object, and an empty or oversized batch never become a Request, so
+// ServeMessage answers them itself with a Parse error or Invalid Request. Wrap
+// the MessageServer to observe those.
+//
+// To report a specific Error from a handler, return its Err:
 //
 //	return nil, jsonrpc.NewError(-32004, "user not found").Err()
 //

@@ -64,35 +64,36 @@ func (req Request) MarshalJSONTo(enc *jsontext.Encoder) error {
 
 // UnmarshalJSONFrom decodes one request object. A non-string method, params
 // that are not an object or array, an id that is not a string, number, or
-// null, or a duplicate member name is Invalid Request; malformed input is a
-// Parse error. Unknown members are skipped. A missing method or wrong version
-// is left to ServeRequest, so an id read before a failure survives.
+// null, or a duplicate member name is an *InvalidRequestError; malformed JSON
+// is a *jsontext.SyntacticError. Unknown members are skipped. A missing method
+// or wrong version is left to ServeRequest. Members read before a failure stay
+// set, so the server can still echo the id.
 func (req *Request) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	// json/v2 does not zero the destination.
 	*req = Request{}
 
 	tok, err := d.ReadToken()
 	if err != nil {
-		return tokenError(err)
+		return decodeRequestError(err)
 	}
 	if tok.Kind() != jsontext.KindBeginObject {
-		return NewError(CodeInvalidRequest, "request must be a JSON object").Err()
+		return invalidRequest("request must be a JSON object")
 	}
 
 	for d.PeekKind() != jsontext.KindEndObject {
 		tok, err := d.ReadToken()
 		if err != nil {
-			return tokenError(err)
+			return decodeRequestError(err)
 		}
 		// Token.String allocates; the Token itself dies at the next read.
 		switch tok.String() {
 		case "jsonrpc":
 			tok, err := d.ReadToken()
 			if err != nil {
-				return tokenError(err)
+				return decodeRequestError(err)
 			}
 			if tok.Kind() != jsontext.KindString {
-				return NewError(CodeInvalidRequest, "jsonrpc must be a string").Err()
+				return invalidRequest("jsonrpc must be a string")
 			}
 			// ServeRequest judges the version; failing here would discard the id.
 			req.jsonrpc = tok.String()
@@ -100,55 +101,56 @@ func (req *Request) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 		case "method":
 			tok, err := d.ReadToken()
 			if err != nil {
-				return tokenError(err)
+				return decodeRequestError(err)
 			}
 			if tok.Kind() != jsontext.KindString {
-				return NewError(CodeInvalidRequest, "method must be a string").Err()
+				return invalidRequest("method must be a string")
 			}
 			req.method = tok.String()
 
 		case "params":
 			val, err := d.ReadValue()
 			if err != nil {
-				return tokenError(err)
+				return decodeRequestError(err)
 			}
 			p, err := paramsFromValue(val)
 			if err != nil {
 				// null is present but unstructured; omit params to send none.
-				return NewError(CodeInvalidRequest, "params must be an object or array").Err()
+				return invalidRequest("params must be an object or array")
 			}
 			req.params = p
 
 		case "id":
 			val, err := d.ReadValue()
 			if err != nil {
-				return tokenError(err)
+				return decodeRequestError(err)
 			}
 			id, err := idFromValue(val)
 			if err != nil {
-				return NewError(CodeInvalidRequest, "id must be a string, number, or null").Err()
+				return invalidRequest("id must be a string, number, or null")
 			}
 			req.id = id
 
 		default:
 			// The spec does not forbid extra members, so they are ignored.
 			if err := d.SkipValue(); err != nil {
-				return tokenError(err)
+				return decodeRequestError(err)
 			}
 		}
 	}
 
 	// Consume the closing brace.
 	if _, err := d.ReadToken(); err != nil {
-		return tokenError(err)
+		return decodeRequestError(err)
 	}
 	return nil
 }
 
-// tokenError: a duplicate name is Invalid Request, anything else a Parse error.
-func tokenError(err error) error {
+// decodeRequestError makes a duplicate name an *InvalidRequestError and passes
+// anything else, malformed JSON, through.
+func decodeRequestError(err error) error {
 	if errors.Is(err, jsontext.ErrDuplicateName) {
-		return NewError(CodeInvalidRequest, err.Error()).Err()
+		return &InvalidRequestError{Err: err}
 	}
-	return NewError(CodeParseError, err.Error()).Err()
+	return err
 }

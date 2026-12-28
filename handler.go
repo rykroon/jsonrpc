@@ -57,10 +57,11 @@ func chain(h RequestHandler, mw []Middleware) RequestHandler {
 	return h
 }
 
-// ErrorHandler turns any error into the Error sent back. ServeMessage calls it
-// once per failure, after all middleware; ServeRequest does not call it. req is
-// zero if nothing decoded and may be partial after a failed decode. It also runs
-// for notifications, so failures can be logged. Must be safe for concurrent use.
+// ErrorHandler turns an error from ServeRequest into the Error sent back.
+// ServeMessage calls it once per failed request, after all middleware;
+// ServeRequest does not call it. A message that does not decode never reaches
+// it, so req is always fully decoded. It also runs for notifications, so
+// failures can be logged. Must be safe for concurrent use.
 type ErrorHandler func(ctx context.Context, req Request, err error) Error
 
 // DefaultErrorHandler sends a *ParamsError as Invalid params with its cause's

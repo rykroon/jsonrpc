@@ -2,7 +2,9 @@ package jsonrpc
 
 import (
 	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,9 +37,26 @@ func TestRequestDecodesItself(t *testing.T) {
 		err := json.Unmarshal([]byte(`{"jsonrpc":"2.0","id":1,"method":"add","params":5}`), &req)
 		require.ErrorContains(t, err, "params must be an object or array")
 
-		e, ok := FromError(err)
-		require.True(t, ok, "the Error survives json/v2's wrapping")
-		require.Equal(t, CodeInvalidRequest, e.Code())
+		ire, ok := errors.AsType[*InvalidRequestError](err)
+		require.True(t, ok, "it survives json/v2's wrapping")
+		require.EqualError(t, ire.Err, "params must be an object or array")
+		_, ok = FromError(err)
+		require.False(t, ok, "wire codes are the server's business")
+	})
+
+	t.Run("a duplicate member is an InvalidRequestError", func(t *testing.T) {
+		err := json.Unmarshal([]byte(`{"jsonrpc":"2.0","method":"add","id":1,"id":2}`), new(Request))
+		_, ok := errors.AsType[*InvalidRequestError](err)
+		require.True(t, ok, "got %T", err)
+		require.ErrorIs(t, err, jsontext.ErrDuplicateName)
+	})
+
+	t.Run("malformed JSON is a SyntacticError", func(t *testing.T) {
+		err := json.Unmarshal([]byte(`{"jsonrpc":nope}`), new(Request))
+		_, ok := errors.AsType[*jsontext.SyntacticError](err)
+		require.True(t, ok, "got %T", err)
+		_, ok = errors.AsType[*InvalidRequestError](err)
+		require.False(t, ok)
 	})
 
 	t.Run("params must be structured", func(t *testing.T) {

@@ -328,20 +328,6 @@ func TestBatchMaxSize(t *testing.T) {
 		require.Zero(t, *calls)
 	})
 
-	t.Run("error handler gets a zero request", func(t *testing.T) {
-		var called bool
-		s := NewServer()
-		s.SetMaxBatchSize(1)
-		s.SetErrorHandler(func(_ context.Context, req Request, _ error) Error {
-			called = true
-			require.Zero(t, req)
-			return NewError(CodeServerError, "rejected")
-		})
-		code, _, _ := decodeError(t, s, "["+call(1)+","+call(2)+"]")
-		require.True(t, called)
-		require.Equal(t, CodeServerError, code)
-	})
-
 	batchOf := func(n int) []byte {
 		elems := make([]string, n)
 		for i := range elems {
@@ -1383,7 +1369,7 @@ func TestErrorHandlerRunsOncePerBatchFailure(t *testing.T) {
 	]`))
 	require.NoError(t, err)
 	require.Len(t, decodeResponses(t, out), 4)
-	require.Equal(t, []string{"boom", "boom", "missing", "undecodable"}, methods)
+	require.Equal(t, []string{"boom", "boom", "missing"}, methods, "an undecodable element is not a request")
 }
 
 func TestErrorHandlerReceivesRequest(t *testing.T) {
@@ -1423,43 +1409,35 @@ func TestErrorHandlerObservesNotificationFailure(t *testing.T) {
 	require.True(t, wasNotification)
 }
 
-func TestErrorHandlerCoversDecodePath(t *testing.T) {
-	t.Run("envelope decode", func(t *testing.T) {
-		var got Request
-		s := NewServer()
-		s.SetErrorHandler(func(_ context.Context, req Request, err error) Error {
-			got = req
-			return NewError(CodeServerError, "rejected")
+// A message that does not decode never becomes a Request, so the server answers
+// it without the ErrorHandler.
+func TestErrorHandlerSkippedForUndecodableMessages(t *testing.T) {
+	const call = `{"jsonrpc":"2.0","method":"add","id":1}`
+	cases := []struct {
+		name string
+		msg  string
+		code int
+		id   ID
+	}{
+		{"malformed JSON", `{"jsonrpc":`, CodeParseError, nullID()},
+		{"invalid request", `{"jsonrpc":"2.0","id":1,"method":"add","params":5}`, CodeInvalidRequest, IntID(1)},
+		{"malformed batch", `[` + call, CodeParseError, nullID()},
+		{"empty batch", `[]`, CodeInvalidRequest, nullID()},
+		{"oversized batch", `[` + call + `,` + call + `]`, CodeInvalidRequest, nullID()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServer()
+			s.SetMaxBatchSize(1)
+			s.SetErrorHandler(func(context.Context, Request, error) Error {
+				t.Error("ErrorHandler ran")
+				return Error{}
+			})
+			code, _, id := decodeError(t, s, tc.msg)
+			require.Equal(t, tc.code, code)
+			require.Equal(t, tc.id, id)
 		})
-		s.Register("add", func(_ context.Context, p addParams) (addResult, error) {
-			return addResult{Sum: p.A + p.B}, nil
-		})
-
-		// id precedes the offending member, so the decoder had read it before
-		// it failed and the handler sees it.
-		code, msg, _ := decodeError(t, s, `{"jsonrpc":"2.0","id":1,"method":"add","params":5}`)
-		require.Equal(t, CodeServerError, code)
-		require.Equal(t, "rejected", msg)
-		require.Equal(t, "add", got.Method())
-		require.JSONEq(t, "1", got.ID().String())
-	})
-
-	t.Run("batch-level failure passes a zero request", func(t *testing.T) {
-		var called bool
-		s := NewServer()
-		s.SetErrorHandler(func(_ context.Context, req Request, err error) Error {
-			called = true
-			require.Zero(t, req, "no request could be decoded")
-			return NewError(CodeServerError, "rejected")
-		})
-		s.Register("add", func(_ context.Context, p addParams) (addResult, error) {
-			return addResult{Sum: p.A + p.B}, nil
-		})
-
-		code, _, _ := decodeError(t, s, `[]`)
-		require.True(t, called)
-		require.Equal(t, CodeServerError, code)
-	})
+	}
 }
 
 func TestMiddlewareCanWrapErrors(t *testing.T) {

@@ -27,9 +27,11 @@ version is 0, minor releases may carry breaking changes.
   decode returns it too, instead of an `Error` holding only
   the text, so middleware and an `ErrorHandler` can reach the underlying
   `*json.SemanticError` or `*jsontext.SyntacticError`.
+- **`InvalidRequestError`** reports valid JSON that is not a valid request.
+  `Request.UnmarshalJSONFrom` returns it; see Changed.
 - **`Server.SetMaxBatchSize`** caps the elements in one batch. A larger batch
-  is answered with a single Invalid Request error (null id, through the
-  ErrorHandler) and no handler runs. The default is the new
+  is answered with a single Invalid Request error (null id) and no handler
+  runs. The default is the new
   **`DefaultMaxBatchSize`** (100); 0 means no limit.
 - **`Server.SetBatchMode`** with **`BatchSequential`** (the default, as before)
   and **`BatchConcurrent`**, which serves every batch element in its own
@@ -86,6 +88,23 @@ version is 0, minor releases may carry breaking changes.
 
   Middleware that uses `FromError` to spot bad params needs the same change.
   `DefaultErrorHandler` does this already, so its responses are unchanged.
+- **Unmarshaling into a `Request` no longer returns an `Error`.** Valid JSON
+  that is not a valid request, duplicate members included, is an
+  `*InvalidRequestError`, and malformed JSON is a `*jsontext.SyntacticError`.
+  Code that used `FromError` on the result must match those instead:
+
+  ```go
+  if ire, ok := errors.AsType[*jsonrpc.InvalidRequestError](err); ok {
+      return jsonrpc.NewError(jsonrpc.CodeInvalidRequest, ire.Err.Error())
+  }
+  ```
+
+- **The `ErrorHandler` no longer sees messages that do not decode.** Malformed
+  JSON, an invalid request object, and an empty or oversized batch are answered
+  by `ServeMessage` directly, as `DefaultErrorHandler` would have. The
+  `ErrorHandler` now runs only for errors from `ServeRequest`, always with a
+  fully decoded `Request`. To log undecodable messages, wrap the
+  `MessageServer`.
 - **`Server.Serve` is now `Server.ServeRequest`.** It returns a Go error and no
   longer runs the `ErrorHandler`:
 

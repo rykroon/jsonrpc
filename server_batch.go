@@ -33,21 +33,21 @@ func (m BatchMode) String() string {
 }
 
 // splitBatch splits a batch into its elements. A whole-batch failure
-// (malformed, empty, over the limit) is an error carrying an Error. Duplicate
+// (malformed, empty, over the limit) is an error for messageError. Duplicate
 // names are allowed here so they fail per element.
 func (s *Server) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
 	var elems []jsontext.Value
 	if err := json.Unmarshal(data, &elems, jsontext.AllowDuplicateNames(true)); err != nil {
-		return nil, NewError(CodeParseError, err.Error()).Err()
+		return nil, err
 	}
 	if len(elems) == 0 {
-		return nil, NewError(CodeInvalidRequest, "empty batch").Err()
+		return nil, invalidRequest("empty batch")
 	}
 	s.mu.RLock()
 	limit := s.maxBatch
 	s.mu.RUnlock()
 	if limit > 0 && len(elems) > limit {
-		return nil, NewError(CodeInvalidRequest, fmt.Sprintf("batch of %d exceeds limit of %d", len(elems), limit)).Err()
+		return nil, invalidRequest(fmt.Sprintf("batch of %d exceeds limit of %d", len(elems), limit))
 	}
 	return elems, nil
 }
