@@ -5,12 +5,6 @@ import (
 	"errors"
 )
 
-// Handler is a typed method: decoded params P in, result R or an error out. For
-// undecoded params and a result that is already JSON, use Params as P and
-// jsontext.Value as R. RequestFromContext gives the whole Request. Must be safe
-// for concurrent use.
-type Handler[P, R any] func(context.Context, P) (R, error)
-
 // RequestHandler returns the Response to one Request; it is what Middleware
 // wraps. MethodDispatcher and Server implement it. One written by hand answers
 // with NewSuccessResponse(result, req.ID()) and reports a failure as an error.

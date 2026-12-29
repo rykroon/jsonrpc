@@ -7,6 +7,12 @@ import (
 	"fmt"
 )
 
+// Handler is a typed method: decoded params P in, result R or an error out. For
+// undecoded params and a result that is already JSON, use Params as P and
+// jsontext.Value as R. RequestFromContext gives the whole Request. Must be safe
+// for concurrent use.
+type Handler[P, R any] func(context.Context, P) (R, error)
+
 // rawHandler is a Handler with its types erased, so that methods with different
 // params and results fit in one map.
 type rawHandler func(context.Context, Params) (jsontext.Value, error)
