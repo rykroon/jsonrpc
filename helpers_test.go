@@ -104,7 +104,7 @@ func spySender(t *testing.T, s *Server, seen func(Request)) Sender {
 		var req Request
 		require.NoError(t, json.Unmarshal(msg, &req))
 		seen(req)
-		return s.ServeMessage(ctx, msg)
+		return s.HandleMessage(ctx, msg)
 	})
 }
 

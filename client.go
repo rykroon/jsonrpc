@@ -25,9 +25,9 @@ func (f SenderFunc) Send(ctx context.Context, msg jsontext.Value) (jsontext.Valu
 	return f(ctx, msg)
 }
 
-// Sender returns an in-process Sender that calls s.ServeMessage.
+// Sender returns an in-process Sender that calls s.HandleMessage.
 func (s *Server) Sender() Sender {
-	return SenderFunc(s.ServeMessage)
+	return SenderFunc(s.HandleMessage)
 }
 
 // Client encodes requests, sends them via a Sender, and decodes the replies.

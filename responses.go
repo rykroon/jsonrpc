@@ -10,7 +10,7 @@ import (
 // Response is an immutable JSON-RPC 2.0 response: exactly one of result and
 // error is set, and the id is always present (null if the request's could not
 // be read). Build one with NewSuccessResponse or NewErrorResponse. The zero
-// Response means no response, as ServeRequest returns for a notification.
+// Response means no response, as Client.Send returns for a notification.
 type Response struct {
 	jsonrpc string
 	// Never empty on a success response, so an empty result marks an error.

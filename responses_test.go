@@ -37,7 +37,7 @@ func TestResponseMarshalsExactShape(t *testing.T) {
 	require.Equal(t, `{"jsonrpc":"2.0","error":{"code":-32601,"message":"nope"},"id":"x"}`, string(b))
 
 	// Member order must not depend on which json package the caller reaches
-	// for: the examples marshal responses with v1, ServeMessage with v2.
+	// for: the examples marshal responses with v1, HandleMessage with v2.
 	v1, err := jsonv1.Marshal(ok)
 	require.NoError(t, err)
 	require.Equal(t, `{"jsonrpc":"2.0","result":{"sum":3},"id":1}`, string(v1))
@@ -167,7 +167,7 @@ func TestResponseUnmarshalJSONFromUnderJSONV1(t *testing.T) {
 func TestResponseUnmarshalJSONFromRoundTrip(t *testing.T) {
 	s := newTestServer(t)
 
-	out, err := s.ServeMessage(context.Background(),
+	out, err := s.HandleMessage(context.Background(),
 		[]byte(`{"jsonrpc":"2.0","method":"add","params":{"a":1,"b":2},"id":"abc"}`))
 	require.NoError(t, err)
 

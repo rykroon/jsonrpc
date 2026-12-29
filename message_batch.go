@@ -8,10 +8,10 @@ import (
 	"sync"
 )
 
-// DefaultMaxBatchSize is NewServer's batch size limit.
+// DefaultMaxBatchSize is the batch size limit of NewServer and NewMessageHandler.
 const DefaultMaxBatchSize = 100
 
-// BatchMode selects how ServeMessage processes the elements of a batch.
+// BatchMode selects how HandleMessage processes the elements of a batch.
 type BatchMode int
 
 const (
@@ -35,7 +35,7 @@ func (m BatchMode) String() string {
 // splitBatch splits a batch into its elements. A whole-batch failure
 // (malformed, empty, over the limit) is an error for messageError. Duplicate
 // names are allowed here so they fail per element.
-func (s *Server) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
+func (mh *messageHandler) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
 	var elems []jsontext.Value
 	if err := json.Unmarshal(data, &elems, jsontext.AllowDuplicateNames(true)); err != nil {
 		return nil, err
@@ -43,28 +43,21 @@ func (s *Server) splitBatch(data jsontext.Value) ([]jsontext.Value, error) {
 	if len(elems) == 0 {
 		return nil, invalidRequest("empty batch")
 	}
-	s.mu.RLock()
-	limit := s.maxBatch
-	s.mu.RUnlock()
-	if limit > 0 && len(elems) > limit {
+	if limit := mh.maxBatch; limit > 0 && len(elems) > limit {
 		return nil, invalidRequest(fmt.Sprintf("batch of %d exceeds limit of %d", len(elems), limit))
 	}
 	return elems, nil
 }
 
-// serveBatch serves each element under the server's BatchMode and returns the
+// handleBatch handles each element under the BatchMode and returns the
 // non-zero responses in batch order.
-func (s *Server) serveBatch(ctx context.Context, elems []jsontext.Value) []Response {
-	s.mu.RLock()
-	mode := s.batchMode
-	s.mu.RUnlock()
-
+func (mh *messageHandler) handleBatch(ctx context.Context, elems []jsontext.Value) []Response {
 	results := make([]Response, len(elems))
-	if mode == BatchConcurrent && len(elems) > 1 {
-		s.serveConcurrent(ctx, elems, results)
+	if mh.batchMode == BatchConcurrent && len(elems) > 1 {
+		mh.handleConcurrent(ctx, elems, results)
 	} else {
 		for i, elem := range elems {
-			results[i] = s.decodeAndServe(ctx, elem)
+			results[i] = mh.decodeAndHandle(ctx, elem)
 		}
 	}
 
@@ -77,10 +70,10 @@ func (s *Server) serveBatch(ctx context.Context, elems []jsontext.Value) []Respo
 	return responses
 }
 
-// serveConcurrent serves each element in its own goroutine. The first panic
+// handleConcurrent handles each element in its own goroutine. The first panic
 // value is re-raised after all finish, so it reaches the caller instead of
 // crashing the process.
-func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, results []Response) {
+func (mh *messageHandler) handleConcurrent(ctx context.Context, elems []jsontext.Value, results []Response) {
 	var (
 		wg       sync.WaitGroup
 		panicMu  sync.Mutex
@@ -97,7 +90,7 @@ func (s *Server) serveConcurrent(ctx context.Context, elems []jsontext.Value, re
 					panicMu.Unlock()
 				}
 			}()
-			results[i] = s.decodeAndServe(ctx, elem)
+			results[i] = mh.decodeAndHandle(ctx, elem)
 		})
 	}
 	wg.Wait()

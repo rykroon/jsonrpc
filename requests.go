@@ -66,7 +66,7 @@ func (req Request) MarshalJSONTo(enc *jsontext.Encoder) error {
 // that are not an object or array, an id that is not a string, number, or
 // null, or a duplicate member name is an *InvalidRequestError; malformed JSON
 // is a *jsontext.SyntacticError. Unknown members are skipped. A missing method
-// or wrong version is left to ServeRequest. Members read before a failure stay
+// or wrong version is left to the MessageHandler. Members read before a failure stay
 // set, so the server can still echo the id.
 func (req *Request) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	// json/v2 does not zero the destination.
@@ -95,7 +95,7 @@ func (req *Request) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 			if tok.Kind() != jsontext.KindString {
 				return invalidRequest("jsonrpc must be a string")
 			}
-			// ServeRequest judges the version; failing here would discard the id.
+			// The MessageHandler judges the version; failing here would discard the id.
 			req.jsonrpc = tok.String()
 
 		case "method":

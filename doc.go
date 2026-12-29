@@ -12,7 +12,7 @@
 // Response holds one of two shapes: exactly one of Result and Error is set,
 // and ID is always present. NewSuccessResponse and NewErrorResponse normalize
 // an empty result or id to JSON null. The zero Response means no response:
-// Server.ServeRequest returns it for a notification, and IsZero detects it.
+// Client.Send returns it for a notification, and IsZero detects it.
 //
 // Response.Result and Error.Data are jsontext.Value because the spec leaves
 // their types open; both return copies, so the bytes a Response or Error holds
@@ -93,28 +93,38 @@
 //
 // # Server
 //
-// The server has three layers. ServeMessage and MessageServer work on encoded
-// messages, batches included; RequestHandler and Middleware on one decoded
-// Request and its Response; Handler on a method's params and result.
+// The server has three layers, each usable without the ones outside it:
 //
-// Server is a registry of methods:
+//   - MessageHandler turns an encoded message, batches included, into validated
+//     Requests and encodes the replies. NewMessageHandler makes the default one.
+//   - RequestHandler returns the Response to one Request. Middleware wraps it,
+//     and MethodDispatcher is the innermost one, looking methods up by name.
+//   - Handler, func(context.Context, P) (R, error), is the method itself.
 //
-//   - Server.Register installs a Handler, func(context.Context, P) (R, error),
-//     under a method name. This is the normal way to write a method. For raw
-//     JSON, P can be Params and R jsontext.Value.
-//   - Server.RegisterRequestHandler installs a RequestHandler,
-//     func(context.Context, Request) (Response, error), for a method that needs
-//     the whole Request, or for forwarding to another server's ServeRequest.
-//   - Server.ServeMessage serves raw bytes, batches included, and turns every
-//     failure into an error response. Transports call this.
-//   - Server.ServeRequest serves one decoded Request and returns its failure as a
-//     Go error, for callers that decode requests or shape errors themselves.
+// Server combines them. A message passes through its MessageHandler, then the
+// ErrorHandler, the middleware given to Server.Use, the MethodDispatcher, and the
+// Handler:
 //
-// MessageServer is the one-method interface ServeMessage satisfies, the
-// server-side mirror of Sender. Transports such as jsonrpchttp.Handler take a
-// MessageServer, so a Server can be wrapped with message-level behaviour, such
-// as logging raw traffic, before it is mounted; MessageServerFunc adapts a
-// function.
+//   - Server.Register installs a Handler under a method name. For raw JSON, P can
+//     be Params and R jsontext.Value.
+//   - Server.HandleMessage serves raw bytes and turns every failure into an error
+//     response. Transports call this.
+//   - Server.HandleRequest runs one decoded Request through everything inside the
+//     message layer, for callers that decode requests themselves.
+//
+// A Handler that needs more than its params gets the whole Request from
+// RequestFromContext.
+//
+// Without middleware or configuration, a MethodDispatcher is enough:
+//
+//	md := jsonrpc.MethodDispatcher{}
+//	md.Register("add", add)
+//	h := jsonrpc.NewMessageHandler(md)
+//
+// MessageHandler is the server-side mirror of Sender. Transports such as
+// jsonrpchttp.Handler take one, so a Server can be wrapped with message-level
+// behaviour, such as logging raw traffic, before it is mounted;
+// MessageHandlerFunc adapts a function.
 //
 // Params must be structured when present, so P is a struct or slice, never a
 // scalar. Omitted params yield the zero P without consulting any unmarshaler.
@@ -127,39 +137,36 @@
 //
 // # Server middleware
 //
-// Middleware, func(RequestHandler) RequestHandler, is passed per method or
-// server-wide via Server.Use. A RequestHandler takes the whole Request and
-// returns a Response, so one middleware serves every method and can tell
-// methods, ids, and notifications apart. Handlers see only their params;
-// middleware can pass them anything else through the context.
+// Middleware, func(RequestHandler) RequestHandler, is installed with Server.Use
+// and wraps every method. A RequestHandler takes the whole Request and returns a
+// Response, so middleware can tell methods, ids, and notifications apart; check
+// Request.Method to act on some methods only. RequestHandlerFunc adapts a
+// function. Middleware can pass values to handlers through the context.
 //
-// Per-method middleware wraps only its method. Server-wide middleware wraps the
-// method lookup: it runs for unknown methods too, seeing the Method not found
-// error, and can reroute a call by passing next a Request with another method.
-// Invalid requests are rejected before any middleware runs.
+// Middleware wraps the method lookup: it runs for unknown methods too, seeing
+// the Method not found error, and can reroute a call by passing next a Request
+// with another method. Invalid requests are rejected before any middleware runs.
 //
 // To replace a result, return NewSuccessResponse(result, req.ID()). The reply
 // always carries the id of the request the server received. Report a failure as
 // an error; an error Response returned with a nil error is sent as is, without
 // the ErrorHandler. Next returns a notification's Response like any other, and
-// the server drops it.
-//
-// NewRequestHandler is Register's typed pipeline as a free function, so a
-// pre-decode hook such as schema validation is Middleware around it.
+// the message layer drops it.
 //
 // # Server errors
 //
-// Handler and RequestHandler return a plain error, which passes through middleware
-// and Server.ServeRequest unconverted. Server.ServeMessage then hands every
-// error from ServeRequest, notifications included, to the ErrorHandler installed
-// with Server.SetErrorHandler, which decides the Error the client sees. It runs
-// once per failure, last, like an outermost middleware. A direct caller of
-// ServeRequest gets the Go error instead and converts it itself.
+// Handler and RequestHandler return a plain error, which passes through
+// middleware unconverted. The ErrorHandler installed with Server.SetErrorHandler
+// then decides the Error the client sees. It is the outermost middleware, so it
+// runs once per failure, last, notifications included. ErrorHandlerMiddleware is
+// the same thing for a RequestHandler used without a Server; with neither,
+// NewMessageHandler falls back to DefaultErrorHandler.
 //
 // The ErrorHandler works on requests, not messages. Malformed JSON, an invalid
-// request object, and an empty or oversized batch never become a Request, so
-// ServeMessage answers them itself with a Parse error or Invalid Request. Wrap
-// the MessageServer to observe those.
+// request, and an empty or oversized batch are answered by the message layer
+// with a Parse error or Invalid Request, as is middleware that returns no
+// Response or a result that is not JSON, with an Internal error. Wrap the
+// MessageHandler to observe those.
 //
 // To report a specific Error from a handler, return its Err:
 //
@@ -188,7 +195,7 @@
 // and R into the result. json.WithUnmarshalers and json.WithMarshalers give a
 // method's types a wire form they do not define themselves. Options are
 // captured at registration, so SetOptions runs before any Register; for one
-// method use NewRequestHandler(fn, opts) with RegisterRequestHandler.
+// method pass options to Register.
 //
 // The options never reach the envelope. Its wire form is fixed by the spec,
 // so the server always encodes Request and Response its own way, and a
@@ -204,12 +211,12 @@
 // own goroutine, all at once, so the batch size limit bounds how many run.
 // Responses keep the batch's order either way.
 // A handler panic under BatchConcurrent is re-raised on the goroutine that
-// called ServeMessage.
+// called HandleMessage.
 //
 // # Concurrency
 //
 // A Server is safe for concurrent use once its methods are registered.
-// Overlapping ServeMessage calls, such as two HTTP requests, and the elements
+// Overlapping HandleMessage calls, such as two HTTP requests, and the elements
 // of a batch under BatchConcurrent run handlers, middleware, and the
 // ErrorHandler at the same time, so these must be safe for concurrent use.
 package jsonrpc

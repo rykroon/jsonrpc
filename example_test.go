@@ -23,11 +23,7 @@ func ExampleServer() {
 	})
 
 	params, _ := jsonrpc.NewParams(jsontext.Value(`{"a":2,"b":3}`))
-	resp, err := s.ServeRequest(context.Background(), jsonrpc.NewRequest("add", params, jsonrpc.IntID(1)))
-	if err != nil {
-		fmt.Println("add failed:", err)
-		return
-	}
+	resp, _ := s.HandleRequest(context.Background(), jsonrpc.NewRequest("add", params, jsonrpc.IntID(1)))
 	out, _ := json.Marshal(resp)
 	fmt.Println(string(out))
 	// Output: {"jsonrpc":"2.0","result":5,"id":1}
@@ -152,17 +148,43 @@ func ExampleClient_SendBatch() {
 	// 3: error -32601
 }
 
+// ExampleMethodDispatcher serves methods without a Server.
+func ExampleMethodDispatcher() {
+	md := jsonrpc.MethodDispatcher{}
+	md.Register("greet", greet)
+	h := jsonrpc.NewMessageHandler(md)
+
+	in := []byte(`{"jsonrpc":"2.0","method":"greet","params":{"name":"alice"},"id":1}`)
+	out, _ := h.HandleMessage(context.Background(), in)
+	fmt.Println(string(out))
+	// Output: {"jsonrpc":"2.0","result":"hello alice","id":1}
+}
+
+// ExampleRequestFromContext reads the request's id inside a typed method.
+func ExampleRequestFromContext() {
+	s := jsonrpc.NewServer()
+	s.Register("whoami", func(ctx context.Context, _ struct{}) (string, error) {
+		req, _ := jsonrpc.RequestFromContext(ctx)
+		return fmt.Sprintf("%s, request %s", req.Method(), req.ID()), nil
+	})
+
+	in := []byte(`{"jsonrpc":"2.0","method":"whoami","id":7}`)
+	out, _ := s.HandleMessage(context.Background(), in)
+	fmt.Println(string(out))
+	// Output: {"jsonrpc":"2.0","result":"whoami, request 7","id":7}
+}
+
 // ExampleMiddleware composes a cross-cutting concern with a typed handler. The
 // middleware sees the Request with its Params undecoded, so it never touches
 // the typed pipeline.
 func ExampleMiddleware() {
 	// logging knows nothing about the handler's parameter or result types. The
-	// returned func literal converts to RequestHandler with no cast.
+	// RequestHandlerFunc makes a func literal a RequestHandler.
 	logging := func(next jsonrpc.RequestHandler) jsonrpc.RequestHandler {
-		return func(ctx context.Context, req jsonrpc.Request) (jsonrpc.Response, error) {
+		return jsonrpc.RequestHandlerFunc(func(ctx context.Context, req jsonrpc.Request) (jsonrpc.Response, error) {
 			fmt.Printf("calling %s with params: %s\n", req.Method(), req.Params())
-			return next(ctx, req)
-		}
+			return next.HandleRequest(ctx, req)
+		})
 	}
 
 	s := jsonrpc.NewServer()
@@ -175,16 +197,16 @@ func ExampleMiddleware() {
 	})
 
 	in := []byte(`{"jsonrpc":"2.0","method":"add","params":{"a":2,"b":3},"id":1}`)
-	out, _ := s.ServeMessage(context.Background(), in)
+	out, _ := s.HandleMessage(context.Background(), in)
 	fmt.Println(string(out))
 	// Output:
 	// calling add with params: {"a":2,"b":3}
 	// {"jsonrpc":"2.0","result":5,"id":1}
 }
 
-// ExampleServer_ServeMessage shows the byte-level entry point used by
+// ExampleServer_HandleMessage shows the byte-level entry point used by
 // transport adapters that work in raw messages.
-func ExampleServer_ServeMessage() {
+func ExampleServer_HandleMessage() {
 	s := jsonrpc.NewServer()
 	// The spec allows params to be an object or an array only, so a typed
 	// handler takes a struct or a slice, not a bare string.
@@ -195,7 +217,7 @@ func ExampleServer_ServeMessage() {
 	})
 
 	in := []byte(`{"jsonrpc":"2.0","method":"echo","params":{"msg":"ping"},"id":1}`)
-	out, _ := s.ServeMessage(context.Background(), in)
+	out, _ := s.HandleMessage(context.Background(), in)
 	fmt.Println(string(out))
 	// Output: {"jsonrpc":"2.0","result":"ping","id":1}
 }
@@ -218,7 +240,7 @@ func ExampleServer_SetOptions() {
 		}{At: time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC)}, nil
 	})
 
-	out, _ := s.ServeMessage(context.Background(), []byte(`{"jsonrpc":"2.0","method":"epoch","id":1}`))
+	out, _ := s.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","method":"epoch","id":1}`))
 	fmt.Println(string(out))
 	// Output: {"jsonrpc":"2.0","result":{"at":1257894000},"id":1}
 }
@@ -279,7 +301,7 @@ func ExampleServer_SetErrorHandler() {
 		return "", errors.New("dial postgres://user:hunter2@db: connection refused")
 	})
 
-	out, _ := s.ServeMessage(context.Background(), []byte(`{"jsonrpc":"2.0","method":"lookup","id":1}`))
+	out, _ := s.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","method":"lookup","id":1}`))
 	fmt.Println(string(out))
 	// Output:
 	// log: rpc lookup failed: dial postgres://user:hunter2@db: connection refused

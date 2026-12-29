@@ -42,37 +42,55 @@ func main() {
 }
 ```
 
+## Layers
+
+A message passes through three layers, which `Server` combines:
+
+| Layer | Works on | Default implementation |
+| --- | --- | --- |
+| `MessageHandler` | encoded messages and batches | `NewMessageHandler` |
+| `RequestHandler` | one valid `Request` and its `Response` | `MethodDispatcher`, wrapped in `Middleware` |
+| `Handler[P, R]` | a method's params and result | your function |
+
+Each works without the ones outside it, so a small server needs only a
+`MethodDispatcher`:
+
+```go
+md := jsonrpc.MethodDispatcher{}
+md.Register("add", add)
+http.Handle("/rpc", &jsonrpchttp.Handler{Server: jsonrpc.NewMessageHandler(md)})
+```
+
 ## Middleware
 
 Cross-cutting concerns — auth, logging, validation — are written once as
 `Middleware` (`func(RequestHandler) RequestHandler`) and composed with
-handlers. A `RequestHandler` is `func(ctx, Request) (Response, error)`.
+handlers. A `RequestHandler` has one method,
+`HandleRequest(ctx, Request) (Response, error)`; `RequestHandlerFunc` adapts a function.
 Middleware sees the `Request` with its `Params` still undecoded, so it layers cleanly over typed handlers without touching the typed pipeline:
 
 ```go
 // logging knows nothing about any handler's param or result types.
 func logging(next jsonrpc.RequestHandler) jsonrpc.RequestHandler {
-    return func(ctx context.Context, req jsonrpc.Request) (jsonrpc.Response, error) {
+    return jsonrpc.RequestHandlerFunc(func(ctx context.Context, req jsonrpc.Request) (jsonrpc.Response, error) {
         log.Printf("rpc %s params: %s", req.Method(), req.Params())
-        resp, err := next(ctx, req)
+        resp, err := next.HandleRequest(ctx, req)
         if err != nil {
             return jsonrpc.Response{}, fmt.Errorf("rpc: %w", err) // wrapping survives to the ErrorHandler
         }
         return resp, nil
-    }
+    })
 }
 
 s := jsonrpc.NewServer()
-s.Use(logging) // server-wide: applied to every request
-
-// or per method (mw[0] is outermost), wrapped inside any server-wide middleware:
-s.Register("add", add, requireAuth)
+s.Use(logging) // applied to every request
+s.Register("add", add)
 ```
 
 `Use` must be called before registering methods. The first middleware listed
-is the outermost layer, and server-wide middleware wraps around per-method
-middleware. Server-wide middleware also wraps the method lookup, so it sees
-calls to unknown methods and can reroute a call by changing its method.
+is the outermost layer. Middleware wraps the method lookup, so it sees calls to
+unknown methods and can reroute a call by changing its method. To act on some
+methods only, check `req.Method()`.
 
 To replace a result, return `NewSuccessResponse(result, req.ID())`. The reply
 always keeps the id the client sent. Report failures as an `error`; an error
@@ -95,8 +113,7 @@ s.Register("epoch", epoch) // any time.Time in epoch's result uses the marshaler
 ```
 
 `SetOptions` must be called before registering methods. To give one method
-its own options, adapt it yourself:
-`s.RegisterRequestHandler("m", jsonrpc.NewRequestHandler(fn, opts))`.
+its own options, pass them to `Register`: `s.Register("m", fn, opts)`.
 The options cover the payload only; the JSON-RPC envelope always uses the
 package's own encoding. Error data takes options at construction:
 `NewError(code, msg).WithData(v, opts)`.
@@ -120,10 +137,10 @@ by the spec, so the client encodes it its own way and ignores the options.
 ## Errors
 
 Everything that can fail returns a plain `error`. A handler's error passes
-through middleware and `Server.ServeRequest` unconverted; `Server.ServeMessage` then
-gives it to the server's `ErrorHandler`, which decides what the client sees.
-A message that never decodes into a `Request` (malformed JSON, an invalid
-request object, an empty or oversized batch) skips the `ErrorHandler`; the
+through middleware unconverted to the server's `ErrorHandler`, the outermost
+middleware, which decides what the client sees.
+A message that never becomes a valid `Request` (malformed JSON, an invalid
+request, an empty or oversized batch) skips the `ErrorHandler`; the
 server answers it with a Parse error or Invalid Request itself.
 
 `jsonrpc.Error` is the error object as plain data — an immutable value,
@@ -183,10 +200,9 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
 - `Server` — a method registry. `Register` installs a `Handler`
   (`func(ctx, P) (R, error)`), the normal way to write a method;
   for raw JSON, `P` can be `Params` and `R` `jsontext.Value`.
-  `RegisterRequestHandler` installs a `RequestHandler`, which receives the
-  whole `Request` and returns the `Response`.
+  `RequestFromContext(ctx)` gives a method its whole `Request`.
 - `Middleware` / `Server.Use` — compose auth, logging, and validation
-  around handlers (per-method or server-wide).
+  around every method.
 - `Client.Call` / `Client.Notify` — one-line method calls with params
   marshaling, id generation, and result decoding; a server error comes back
   as an `error` that `FromError` turns into an `Error`, and a reply that is
@@ -195,7 +211,7 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   scheme. `Client.Send` is the
   low-level escape hatch: it encodes a `Request`, sends it through the
   `Sender`, and decodes the reply. A `Sender` only moves bytes —
-  `Send(ctx, msg) (reply, err)`, the same shape as `Server.ServeMessage` — so
+  `Send(ctx, msg) (reply, err)`, the same shape as `Server.HandleMessage` — so
   a transport (in-process, HTTP, WebSocket, etc.) never encodes or checks
   the envelope itself.
 - `Client.SendBatch` / `RequestBatch` / `ResponseBatch` — send several
@@ -241,28 +257,28 @@ application error declared once — `var errNotFound = jsonrpc.NewError(-32004,
   one of `Result()` and `Error()` is set, and `ID()` is always present.
   `e, ok := resp.Error()` tells the two apart, and `DecodeResult` unmarshals a
   successful result into a target. The zero `Response` means no response
-  (`ServeRequest` and `Client.Send` return it for a notification); check `IsZero()`.
+  (`Client.Send` returns it for a notification); check `IsZero()`.
   `NewSuccessResponse` / `NewErrorResponse` normalize an empty result or id to
   JSON null, and it writes itself in canonical form with `MarshalJSONTo` and
   reads itself with `UnmarshalJSONFrom`, so any `json.Unmarshal` into one
   checks the spec's invariants; the `Client` decodes every reply that way.
 - `DecodeResponses` — parse a batch reply off the wire into a
   `ResponseBatch`, applying those same checks element by element.
-- `Server.ServeRequest` — dispatches one decoded `Request` and returns its failure as
-  the original Go error, without running the `ErrorHandler`. For callers that
-  decode requests or shape errors themselves.
-- `Server.ServeMessage` — byte-level entry point for transports that
+- `Server.HandleRequest` — runs one decoded `Request` through the
+  `ErrorHandler`, middleware, and method. For callers that decode requests
+  themselves.
+- `Server.HandleMessage` — byte-level entry point for transports that
   work in raw messages (stdio, WebSocket, TCP stream). Handles batch
   messages (JSON arrays) per the spec.
-- `MessageServer` / `MessageServerFunc` — the one-method interface
-  `ServeMessage` satisfies, mirroring `Sender` on the server side. Transports
+- `MessageHandler` / `MessageHandlerFunc` — the one-method interface
+  `HandleMessage` satisfies, mirroring `Sender` on the server side. Transports
   take one, so you can wrap a `Server` with message-level behaviour (logging
   raw traffic, per-message metrics) before mounting it.
-- `NewRequestHandler` — the typed pipeline as a free function.
-  `NewRequestHandler(fn, opts...)` turns a `Handler` into a `RequestHandler`
-  you can reuse, wrap in `Middleware` (e.g. JSON schema validation with
-  structured `Error.Data`), or give its own options. Params that do not fit `P` are a `*ParamsError`, sent as Invalid
-  params by default; whether the values are *acceptable* is the handler's call.
+- `MethodDispatcher` — the method registry on its own, a `RequestHandler` that
+  returns failures as the original Go error. See [Layers](#layers).
+- `NewMessageHandler` — serves messages with any `RequestHandler`.
+- `ErrorHandlerMiddleware` — an `ErrorHandler` as `Middleware`, for use without
+  a `Server`.
 - `jsonrpchttp` subpackage — `http.Handler` and `Sender` for the HTTP
   transport. The `Sender` POSTs each message and returns the reply body.
 

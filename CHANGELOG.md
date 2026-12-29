@@ -15,12 +15,21 @@ version is 0, minor releases may carry breaking changes.
   `Call` would. An empty batch and duplicate ids are refused before sending,
   and a batch the server rejects as a whole comes back as an error that
   `FromError` recovers.
-- **`MessageServer`** and **`MessageServerFunc`**: the one-method interface
-  `Server.ServeMessage` satisfies, the server-side mirror of `Sender`.
-  `jsonrpchttp.Handler.Server` now takes a `MessageServer`, so a `Server` can
-  be wrapped with message-level behaviour before it is mounted.
-  `Handler{Server: s}` compiles unchanged; only code that read the field back
-  as a `*jsonrpc.Server` must assert it.
+- **The server's three layers can be used separately.** `Server` combines them:
+  - **`MessageHandler`** and **`MessageHandlerFunc`**: the one-method interface
+    `Server.HandleMessage` satisfies, the server-side mirror of `Sender`.
+    `jsonrpchttp.Handler.Server` now takes one, so a `Server` can be wrapped
+    with message-level behaviour before it is mounted. `Handler{Server: s}`
+    compiles unchanged; only code that read the field back as a
+    `*jsonrpc.Server` must assert it. **`NewMessageHandler`** makes one from any
+    `RequestHandler`.
+  - **`MethodDispatcher`**: the method registry on its own, a `RequestHandler`
+    that returns a failure as the original Go error.
+  - **`ErrorHandlerMiddleware`**: an `ErrorHandler` as `Middleware`. `Server`
+    installs its own as the outermost layer.
+- **`RequestFromContext`** gives a typed handler the whole `Request`.
+- **`Server.Register` takes json/v2 options** for one method, applied after the
+  server's.
 - **`ParamsError`** reports params that do not fit what a method expects.
   `Params.Decode`, `Map`, and `Slice` return it, so a handler that returns
   their error now answers Invalid params, not Internal error. `Register`'s own
@@ -38,38 +47,47 @@ version is 0, minor releases may carry breaking changes.
   goroutine, all at once; the batch size limit bounds how many run.
   Responses keep the batch's order. A handler panic in a concurrent batch is
   re-raised, with its original value, on the goroutine that called
-  `ServeMessage`. The stack trace then points at the batch code, not the
+  `HandleMessage`. The stack trace then points at the batch code, not the
   handler; recover in middleware to capture the handler's stack.
 - Doc comments now state that handlers, middleware, and the `ErrorHandler`
   must be safe for concurrent use.
 
 ### Changed
 
-- **`RequestHandler` replaces `RawHandler`**, and `Middleware` wraps it. It
-  returns a whole `Response` instead of the result's bytes:
+- **`RequestHandler` replaces `RawHandler`**, and `Middleware` wraps it. It is
+  an interface and returns a whole `Response` instead of the result's bytes:
 
   ```go
   // Before
   type RawHandler func(ctx context.Context, req Request) (jsontext.Value, error)
   type Middleware func(next RawHandler) RawHandler
   // After
-  type RequestHandler func(ctx context.Context, req Request) (Response, error)
+  type RequestHandler interface {
+      HandleRequest(ctx context.Context, req Request) (Response, error)
+  }
   type Middleware func(next RequestHandler) RequestHandler
   ```
 
   | Before | After |
   | --- | --- |
-  | `Raw(fn, opts...)` | `NewRequestHandler(fn, opts...)` |
-  | `s.RegisterRaw(name, h, mw...)` | `s.RegisterRequestHandler(name, h, mw...)` |
+  | `return func(ctx, req) {...}` in middleware | `return RequestHandlerFunc(func(ctx, req) {...})` |
+  | `next(ctx, req)` | `next.HandleRequest(ctx, req)` |
   | `return result, nil` | `return NewSuccessResponse(result, req.ID()), nil` |
   | `return nil, err` | `return Response{}, err` |
-
-  A raw method that needs only its params can instead be a typed `Handler`:
-  `s.Register(name, func(ctx context.Context, p jsonrpc.Params) (jsontext.Value, error) {...})`.
 
   The reply keeps the id of the request the server received. An error
   `Response` returned with a nil error is sent as is, without the
   `ErrorHandler`.
+- **Methods are always typed `Handler`s.** `Raw` and `Server.RegisterRaw` are
+  gone:
+
+  | Before | After |
+  | --- | --- |
+  | `s.RegisterRaw(name, Raw(fn, opts...))` | `s.Register(name, fn, opts...)` |
+  | `s.RegisterRaw(name, h)` | `s.Register(name, func(ctx context.Context, p Params) (jsontext.Value, error) {...})`, with `RequestFromContext(ctx)` for the rest of the request |
+
+- **Middleware is no longer per method.** `Register` takes options, not
+  middleware. Pass middleware to `Server.Use` and check `req.Method()`.
 - **`Server.Use` middleware wraps the method lookup.** It now runs for unknown
   methods, auth middleware included, and sees the Method not found error.
   Passing `next` a `Request` with another method reroutes the call; before, it
@@ -99,28 +117,29 @@ version is 0, minor releases may carry breaking changes.
   }
   ```
 
-- **The `ErrorHandler` no longer sees messages that do not decode.** Malformed
-  JSON, an invalid request object, and an empty or oversized batch are answered
-  by `ServeMessage` directly, as `DefaultErrorHandler` would have. The
-  `ErrorHandler` now runs only for errors from `ServeRequest`, always with a
-  fully decoded `Request`. To log undecodable messages, wrap the
-  `MessageServer`.
-- **`Server.Serve` is now `Server.ServeRequest`.** It returns a Go error and no
-  longer runs the `ErrorHandler`:
+- **The `ErrorHandler` no longer sees invalid messages.** Malformed JSON, an
+  invalid request (a wrong version or missing method included), and an empty or
+  oversized batch are answered by `HandleMessage` directly, as
+  `DefaultErrorHandler` would have. So is middleware that returns a result that
+  is not JSON. The `ErrorHandler` now always gets a valid `Request`. To log
+  invalid messages, wrap the `MessageHandler`.
+- **`Server.ServeMessage` is now `Server.HandleMessage`**, and **`Server.Serve`
+  is now `Server.HandleRequest`**:
 
   ```go
   // Before
   Serve(ctx context.Context, req Request) Response
   // After
-  ServeRequest(ctx context.Context, req Request) (Response, error)
+  HandleRequest(ctx context.Context, req Request) (Response, error)
   ```
 
-  The error is the one the handler or middleware returned, notifications
-  included, and the `Response` is then zero. `ServeMessage` runs the
-  `ErrorHandler` once per failure and still answers in-band. A direct caller of
-  `ServeRequest` that needs an error reply builds it with
-  `NewErrorResponse(DefaultErrorHandler(ctx, req, err), req.ID())`, or its own
-  handler.
+  `HandleRequest` still answers a failure with an error `Response`, and its
+  error is always nil. Unlike `Serve`, it does not validate the request or
+  what middleware returned, and it returns a `Response` for a notification,
+  which must not be sent; `HandleMessage` does all of that.
+- **Methods must be registered before serving.** This was already documented,
+  but `Server` no longer holds a lock, so registering while it serves is a data
+  race.
 - **A notification for an unknown method reaches the `ErrorHandler`**, so it can
   be logged. It was silently skipped; there is still no reply.
 - **A result that fails to encode** has "encoding result: " before its message.
@@ -138,7 +157,7 @@ version is 0, minor releases may carry breaking changes.
   ```
 
   `SenderFunc` changes the same way, and `Server.Sender()` is now
-  `SenderFunc(s.ServeMessage)`, so in-process calls take the real wire path,
+  `SenderFunc(s.HandleMessage)`, so in-process calls take the real wire path,
   batch limit included. A nil or empty reply means no response. A reply to a
   notification is ignored, so `Client.Send` always returns the zero
   `Response` for one.

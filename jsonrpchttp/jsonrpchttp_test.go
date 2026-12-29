@@ -257,14 +257,14 @@ func TestSenderSendsBatch(t *testing.T) {
 	assert.JSONEq(t, "11", string(resps[1].Result()))
 }
 
-// Handler takes any MessageServer, so message-level middleware can wrap a
+// Handler takes any MessageHandler, so message-level middleware can wrap a
 // Server before it is mounted.
-func TestHandlerServesWrappedMessageServer(t *testing.T) {
+func TestHandlerServesWrappedMessageHandler(t *testing.T) {
 	s := newServer(t)
 	var seen, replied []string
-	logged := jsonrpc.MessageServerFunc(func(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
+	logged := jsonrpc.MessageHandlerFunc(func(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
 		seen = append(seen, string(msg))
-		out, err := s.ServeMessage(ctx, msg)
+		out, err := s.HandleMessage(ctx, msg)
 		replied = append(replied, string(out))
 		return out, err
 	})
@@ -280,10 +280,10 @@ func TestHandlerServesWrappedMessageServer(t *testing.T) {
 	assert.JSONEq(t, `{"jsonrpc":"2.0","result":2,"id":1}`, replied[0])
 }
 
-// A MessageServer error is an HTTP 500, and nothing to send is a 204.
-func TestHandlerWithFakeMessageServer(t *testing.T) {
+// A MessageHandler error is an HTTP 500, and nothing to send is a 204.
+func TestHandlerWithFakeMessageHandler(t *testing.T) {
 	serve := func(reply string, err error) *http.Response {
-		h := &jsonrpchttp.Handler{Server: jsonrpc.MessageServerFunc(
+		h := &jsonrpchttp.Handler{Server: jsonrpc.MessageHandlerFunc(
 			func(context.Context, jsontext.Value) (jsontext.Value, error) {
 				if reply == "" {
 					return nil, err

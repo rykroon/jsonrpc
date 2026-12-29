@@ -2,64 +2,69 @@ package jsonrpc
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"sync"
 )
 
-// Server is a registry of JSON-RPC methods that dispatches requests to them.
-// It is safe for concurrent use once its methods are registered.
+// Server combines the three layers into one: a MessageHandler that decodes
+// messages, middleware ending in an ErrorHandler, and a MethodDispatcher. It is
+// safe for concurrent use once its methods are registered.
 type Server struct {
-	mu sync.RWMutex
-	// methods holds each method wrapped in its own middleware.
-	methods    map[string]RequestHandler
-	middleware []Middleware
-	// handler is dispatch wrapped in middleware.
-	handler      RequestHandler
+	dispatcher   MethodDispatcher
+	middleware   []Middleware
 	errorHandler ErrorHandler
 	// opts governs params and results, never the envelope. Nil means json/v2's
 	// defaults.
 	opts json.Options
-	// maxBatch caps the elements in one batch; 0 means no limit.
-	maxBatch int
-	// batchMode selects sequential or concurrent batch processing.
-	batchMode BatchMode
+	// messages passes each request to the dispatcher wrapped in middleware and,
+	// outermost, the error handler; see build.
+	messages messageHandler
 }
+
+var (
+	_ MessageHandler = (*Server)(nil)
+	_ RequestHandler = (*Server)(nil)
+)
 
 func NewServer() *Server {
 	s := &Server{
-		methods:      map[string]RequestHandler{},
+		dispatcher:   MethodDispatcher{},
 		errorHandler: DefaultErrorHandler,
-		maxBatch:     DefaultMaxBatchSize,
+		messages:     messageHandler{maxBatch: DefaultMaxBatchSize},
 	}
-	s.handler = s.dispatch
+	s.build()
 	return s
 }
 
-// Use appends server-wide middleware, outside any per-method middleware. It
-// wraps the method lookup, so it also runs for unknown methods and sees their
-// error, and passing next a Request with another method reroutes the call.
-// Panics once any method is registered.
-func (s *Server) Use(mw ...Middleware) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.methods) > 0 {
-		panic("jsonrpc: Use must be called before registering methods")
+// build assembles the request stack.
+func (s *Server) build() {
+	h := chain(s.dispatcher, s.middleware)
+	s.messages.next = ErrorHandlerMiddleware(s.errorHandler)(h)
+}
+
+// mustConfigure panics if a method is already registered.
+func (s *Server) mustConfigure(name string) {
+	if len(s.dispatcher) > 0 {
+		panic("jsonrpc: " + name + " must be called before registering methods")
 	}
+}
+
+// Use appends middleware around the method lookup; the first is outermost, just
+// inside the ErrorHandler. It runs for every valid request, unknown methods
+// included, and sees their error. Passing next a Request with another method
+// reroutes the call. Panics once any method is registered.
+func (s *Server) Use(mw ...Middleware) {
+	s.mustConfigure("Use")
 	s.middleware = append(s.middleware, mw...)
-	s.handler = chain(s.dispatch, s.middleware)
+	s.build()
 }
 
 // SetOptions installs json/v2 options for params into P and R into the result,
 // never the envelope. Later calls replace earlier ones. Panics once any method
-// is registered; for one method use NewRequestHandler(fn, opts) with
-// RegisterRequestHandler.
+// is registered; for one method pass options to Register.
 func (s *Server) SetOptions(opts ...json.Options) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.methods) > 0 {
-		panic("jsonrpc: SetOptions must be called before registering methods")
-	}
+	s.mustConfigure("SetOptions")
 	s.opts = json.JoinOptions(opts...)
 }
 
@@ -69,12 +74,9 @@ func (s *Server) SetErrorHandler(h ErrorHandler) {
 	if h == nil {
 		panic("jsonrpc: SetErrorHandler requires a non-nil handler")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.methods) > 0 {
-		panic("jsonrpc: SetErrorHandler must be called before registering methods")
-	}
+	s.mustConfigure("SetErrorHandler")
 	s.errorHandler = h
+	s.build()
 }
 
 // SetMaxBatchSize limits the elements in a batch (default DefaultMaxBatchSize;
@@ -84,12 +86,8 @@ func (s *Server) SetMaxBatchSize(n int) {
 	if n < 0 {
 		panic("jsonrpc: SetMaxBatchSize requires n >= 0")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.methods) > 0 {
-		panic("jsonrpc: SetMaxBatchSize must be called before registering methods")
-	}
-	s.maxBatch = n
+	s.mustConfigure("SetMaxBatchSize")
+	s.messages.maxBatch = n
 }
 
 // SetBatchMode sets how batch elements run (default BatchSequential).
@@ -99,102 +97,40 @@ func (s *Server) SetBatchMode(m BatchMode) {
 	if m != BatchSequential && m != BatchConcurrent {
 		panic(fmt.Sprintf("jsonrpc: SetBatchMode: unknown mode %v", m))
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.methods) > 0 {
-		panic("jsonrpc: SetBatchMode must be called before registering methods")
-	}
-	s.batchMode = m
+	s.mustConfigure("SetBatchMode")
+	s.messages.batchMode = m
 }
 
-// RegisterRequestHandler installs h under name, wrapped with mw (mw[0]
-// outermost), which runs inside the server-wide middleware. Panics if name is taken or empty.
-func (s *Server) RegisterRequestHandler(name string, h RequestHandler, mw ...Middleware) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.register(name, h, mw)
+// Register installs fn under name with the server's options, then opts, which
+// win where they overlap; see MethodDispatcher.Register. Panics if name is taken
+// or empty.
+func (s *Server) Register[P, R any](name string, fn Handler[P, R], opts ...json.Options) {
+	s.dispatcher.Register(name, fn, json.JoinOptions(s.opts, json.JoinOptions(opts...)))
 }
 
-// register is RegisterRequestHandler with mu held.
-func (s *Server) register(name string, h RequestHandler, mw []Middleware) {
-	// ServeRequest rejects an empty method before the lookup, so such a handler could
-	// never run.
-	if name == "" {
-		panic("jsonrpc: method name must not be empty")
-	}
-	if _, dup := s.methods[name]; dup {
-		panic(fmt.Sprintf("jsonrpc: method %q already registered", name))
-	}
-	s.methods[name] = chain(h, mw)
-}
-
-// Register installs fn under name with the server's options; see
-// NewRequestHandler and RegisterRequestHandler.
-func (s *Server) Register[P, R any](name string, fn Handler[P, R], mw ...Middleware) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.register(name, NewRequestHandler(fn, s.opts), mw)
-}
-
-// ServeRequest serves one request through the server-wide middleware. A failure
-// is returned as the error it was, with the zero Response: ServeRequest does not
-// run the ErrorHandler, ServeMessage does. The server's own rejections carry an
-// Error for FromError to recover. A notification runs but returns the zero
-// Response, and its failure is still returned. Handler panics are not recovered.
+// HandleRequest runs one decoded request through the ErrorHandler, middleware,
+// and method. Every failure comes back as an error Response, so the error is
+// always nil. A notification gets a Response too, which must not be sent.
 //
-// The Response always has req's id, whatever middleware returned. An invalid
-// request (wrong version or no method) is rejected before any middleware.
+// HandleMessage does the checking on either side: called directly,
+// HandleRequest does not validate req or what middleware returned. For a
+// failure's Go error, call a MethodDispatcher instead. Panics are not recovered.
+func (s *Server) HandleRequest(ctx context.Context, req Request) (Response, error) {
+	return s.messages.next.HandleRequest(ctx, req)
+}
+
+// HandleMessage decodes one message, a request or a batch, handles it, and
+// returns the response bytes, or nil if there is nothing to send (only
+// notifications). Every failure is answered in-band; the error return is for
+// marshaling failures.
 //
-// A direct caller builds the error reply itself, with NewErrorResponse. The
-// spec forbids one for a notification, but an invalid request is answered even
-// without an id.
-func (s *Server) ServeRequest(ctx context.Context, req Request) (Response, error) {
-	if err := checkRequest(req); err != nil {
-		return Response{}, err
-	}
-
-	s.mu.RLock()
-	h := s.handler
-	s.mu.RUnlock()
-	resp, err := h(ctx, req)
-	if err != nil {
-		return Response{}, err
-	}
-	// A result that is not JSON could not be marshaled into a response, so it
-	// is the handler's or middleware's failure, reported like any other.
-	if len(resp.result) > 0 && !resp.result.IsValid() {
-		return Response{}, fmt.Errorf("jsonrpc: method %q returned a result that is not valid JSON", req.Method())
-	}
-	if req.IsNotification() {
-		return Response{}, nil
-	}
-	if resp.IsZero() {
-		return Response{}, fmt.Errorf("jsonrpc: method %q returned no response", req.Method())
-	}
-	resp.id = req.ID()
-	return resp, nil
-}
-
-// dispatch runs the method req names. It is the innermost RequestHandler, inside
-// the server-wide middleware.
-func (s *Server) dispatch(ctx context.Context, req Request) (Response, error) {
-	s.mu.RLock()
-	h, ok := s.methods[req.Method()]
-	s.mu.RUnlock()
-	if !ok {
-		return Response{}, NewError(CodeMethodNotFound, "method not found: "+req.Method()).Err()
-	}
-	return h(ctx, req)
-}
-
-// checkRequest reports a decoded request that is not a valid one, as an error
-// carrying an Invalid Request Error.
-func checkRequest(req Request) error {
-	if req.JSONRPC() != Version {
-		return NewError(CodeInvalidRequest, `jsonrpc must be "2.0"`).Err()
-	}
-	if req.Method() == "" {
-		return NewError(CodeInvalidRequest, "missing method").Err()
-	}
-	return nil
+// Only a valid request reaches middleware and the ErrorHandler. Otherwise the
+// reply is made here: malformed JSON is a Parse error, and an invalid request
+// or an empty or oversized batch is an Invalid Request. Middleware that returns
+// no Response, or a result that is not JSON, is answered with an Internal error.
+//
+// Handler panics are not recovered. Under BatchConcurrent, a panic is
+// re-raised on the caller's goroutine once the other elements finish.
+func (s *Server) HandleMessage(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
+	return s.messages.HandleMessage(ctx, msg)
 }

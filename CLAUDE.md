@@ -34,7 +34,10 @@ The sender interface is designed to send a request over a specific transport. (H
 The client encapsulates everything needed for sending a jsonrpc request, including the sender.
 
 ## Server Side
-A server can register methods. Method handlers can be in the form of a "Typed" Handler or a RequestHandler.
+The server has three layers. Each is usable without the ones outside it, and Server combines them:
 
-A RequestHandler takes the whole Request and returns a Response. Middleware wraps a RequestHandler; Server.Use middleware wraps the whole dispatch, including the method lookup.
-A typed Handler passes P any (The Params type) and expects T any (The Result type.)
+- MessageHandler: converts a jsontext.Value into validated Requests and encodes the replies. Decoding, validation, and batches live here.
+- RequestHandler: returns a Response for a given Request. MethodDispatcher, a map of method names to handlers, is the innermost one. Middleware wraps a RequestHandler; Server.Use middleware wraps the dispatcher, never a single method.
+- Handler: the typed function executed for a method. It takes P any (the Params type) and returns T any (the Result type). RequestFromContext gives it the whole Request.
+
+The ErrorHandler converts Go errors into Errors. It is itself middleware (ErrorHandlerMiddleware), which the Server adds as the outermost layer.

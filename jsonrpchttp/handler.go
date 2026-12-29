@@ -1,8 +1,9 @@
 // Package jsonrpchttp provides HTTP adapters for the jsonrpc package: Handler
-// serves a jsonrpc.MessageServer, such as a *jsonrpc.Server, and Sender POSTs
+// serves a jsonrpc.MessageHandler, such as a *jsonrpc.Server, and Sender POSTs
 // each message to a URL. JSON-RPC errors, parse errors included, are returned
 // with HTTP 200; notifications get 204 No Content. For HTTP-level parse
-// failures, write a handler that calls (*jsonrpc.Server).ServeRequest.
+// failures, write a handler that decodes the jsonrpc.Request itself and calls
+// (*jsonrpc.Server).HandleRequest.
 package jsonrpchttp
 
 import (
@@ -14,11 +15,11 @@ import (
 	"github.com/rykroon/jsonrpc"
 )
 
-// Handler adapts a jsonrpc.MessageServer to an http.Handler, accepting JSON-RPC
+// Handler adapts a jsonrpc.MessageHandler to an http.Handler, accepting JSON-RPC
 // messages as POST bodies and writing responses as JSON.
 type Handler struct {
 	// Server serves each message, typically a *jsonrpc.Server. Required.
-	Server jsonrpc.MessageServer
+	Server jsonrpc.MessageHandler
 
 	// MaxBodyBytes caps the request body size. Zero means no limit.
 	MaxBodyBytes int64
@@ -53,7 +54,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out, err := h.Server.ServeMessage(r.Context(), data)
+	out, err := h.Server.HandleMessage(r.Context(), data)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
