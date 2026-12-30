@@ -1,9 +1,7 @@
 // Package jsonrpchttp provides HTTP adapters for the jsonrpc package: Handler
 // serves a jsonrpc.MessageHandler, such as a *jsonrpc.Server, and Sender POSTs
 // each message to a URL. JSON-RPC errors, parse errors included, are returned
-// with HTTP 200; notifications get 204 No Content. For HTTP-level parse
-// failures, write a handler that decodes the jsonrpc.Request itself and calls
-// (*jsonrpc.Server).HandleRequest.
+// with HTTP 200; notifications get 204 No Content.
 package jsonrpchttp
 
 import (

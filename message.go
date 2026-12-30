@@ -35,10 +35,8 @@ func (m BatchMode) String() string {
 
 // MessageHandler handles one encoded JSON-RPC message, a request or a batch,
 // and returns the reply's bytes, or nil if there is nothing to send. It is the
-// server-side mirror of Sender: transports such as jsonrpchttp.Handler hand
-// each message they receive to one. *Server implements it, and
-// NewMessageHandler makes one from any RequestHandler; wrap one to add
-// message-level behaviour such as logging raw traffic.
+// server-side mirror of Sender. *Server implements it, and NewMessageHandler
+// makes one from any RequestHandler.
 type MessageHandler interface {
 	HandleMessage(ctx context.Context, msg jsontext.Value) (jsontext.Value, error)
 }

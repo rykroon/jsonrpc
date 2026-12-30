@@ -62,12 +62,10 @@ func (req Request) MarshalJSONTo(enc *jsontext.Encoder) error {
 	}{Version, req.method, req.params, req.id})
 }
 
-// UnmarshalJSONFrom decodes one request object. A non-string method, params
-// that are not an object or array, an id that is not a string, number, or
-// null, or a duplicate member name is an *InvalidRequestError; malformed JSON
-// is a *jsontext.SyntacticError. Unknown members are skipped. A missing method
-// or wrong version is left to the MessageHandler. Members read before a failure stay
-// set, so the server can still echo the id.
+// UnmarshalJSONFrom decodes one request object. An invalid member is an
+// *InvalidRequestError; malformed JSON is a *jsontext.SyntacticError. A missing
+// method or wrong version is left to the MessageHandler. Members read before a
+// failure stay set, so the server can still echo the id.
 func (req *Request) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	// json/v2 does not zero the destination.
 	*req = Request{}

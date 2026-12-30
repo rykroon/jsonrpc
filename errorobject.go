@@ -26,12 +26,10 @@ const (
 	CodeServerErrorMin = -32099 // last (lowest) server-defined code
 )
 
-// Error is the JSON-RPC error object. It is immutable data, like Request and
-// Response. It does not implement error: Err wraps it as one, and FromError
-// recovers it, as gRPC's status package does. Build one with NewError and
-// WithData, and read it through its accessors. Compare errors by Code, or with
-// errors.Is on their Err, which also matches by code alone; Error is not
-// comparable with ==.
+// Error is the JSON-RPC error object. It is immutable data and does not
+// implement error: Err wraps it as one, and FromError recovers it. Build one
+// with NewError and WithData. It is not comparable with ==; compare by Code, or
+// use errors.Is on their Err, which also matches by code alone.
 type Error struct {
 	code    int
 	message string

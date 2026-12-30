@@ -109,28 +109,18 @@ func (s *Server) Register[P, R any](name string, fn Handler[P, R], opts ...json.
 }
 
 // HandleRequest runs one decoded request through the ErrorHandler, middleware,
-// and method. Every failure comes back as an error Response, so the error is
-// always nil. A notification gets a Response too, which must not be sent.
-//
-// HandleMessage does the checking on either side: called directly,
-// HandleRequest does not validate req or what middleware returned. For a
-// failure's Go error, call a MethodDispatcher instead. Panics are not recovered.
+// and method, without validating req or what middleware returned. Failures come
+// back as an error Response, so the error is always nil. A notification gets a
+// Response too, which must not be sent. Panics are not recovered.
 func (s *Server) HandleRequest(ctx context.Context, req Request) (Response, error) {
 	return s.messages.next.HandleRequest(ctx, req)
 }
 
-// HandleMessage decodes one message, a request or a batch, handles it, and
-// returns the response bytes, or nil if there is nothing to send (only
-// notifications). Every failure is answered in-band; the error return is for
-// marshaling failures.
-//
-// Only a valid request reaches middleware and the ErrorHandler. Otherwise the
-// reply is made here: malformed JSON is a Parse error, and an invalid request
-// or an empty or oversized batch is an Invalid Request. Middleware that returns
-// no Response, or a result that is not JSON, is answered with an Internal error.
-//
-// Handler panics are not recovered. Under BatchConcurrent, a panic is
-// re-raised on the caller's goroutine once the other elements finish.
+// HandleMessage handles one encoded message, a request or a batch, and returns
+// the response bytes, or nil if there is nothing to send. Every failure is
+// answered in-band; the error return is for marshaling failures. Handler panics
+// are not recovered: BatchConcurrent re-raises them on the caller's goroutine
+// once the other elements finish.
 func (s *Server) HandleMessage(ctx context.Context, msg jsontext.Value) (jsontext.Value, error) {
 	return s.messages.HandleMessage(ctx, msg)
 }
