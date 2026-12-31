@@ -11,7 +11,9 @@ type Mux struct {
 }
 
 func NewMux() *Mux {
-	return &Mux{}
+	return &Mux{
+		handlers: make(map[string]Handler),
+	}
 }
 
 func (m *Mux) Handle(method string, handler Handler) {
