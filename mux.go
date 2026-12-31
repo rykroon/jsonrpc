@@ -17,16 +17,35 @@ func NewMux() *Mux {
 }
 
 func (m *Mux) Handle(method string, handler Handler) {
-	// add other checks
+	if method == "" {
+		panic("jsonrpc: method cannot be blank")
+	}
+	if handler == nil {
+		panic("jsonrpc: handler cannot be nil")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.handlers == nil {
+		// in case mux was instantiated with m := Mux{} instead of with NewMux()
+		m.handlers = make(map[string]Handler)
+	}
+	if _, ok := m.handlers[method]; ok {
+		panic(fmt.Sprintf("jsonrpc: method '%s' is already assigned a handler", method))
+	}
 	m.handlers[method] = handler
 }
 
 func (m *Mux) HandleFunc(method string, handler func(ResponseWriter, *Request)) {
+	if handler == nil {
+		panic("jsonrpc: handler cannot be nil")
+	}
 	m.Handle(method, HandlerFunc(handler))
 }
 
 func (m *Mux) Handler(req *Request) Handler {
+	m.mu.RLock()
 	h, ok := m.handlers[req.Method]
+	m.mu.RUnlock()
 	if !ok {
 		return HandlerFunc(methodNotFoundHandler)
 	}
