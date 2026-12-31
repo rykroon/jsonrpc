@@ -19,19 +19,19 @@ type ResponseWriter interface {
 
 type responseWriter struct {
 	enc   *jsontext.Encoder
-	req   *Request
+	id    ID
 	wrote bool
 }
 
-func newResponseWriter(enc *jsontext.Encoder, req *Request) *responseWriter {
-	return &responseWriter{enc: enc, req: req}
+func newResponseWriter(enc *jsontext.Encoder, id ID) *responseWriter {
+	return &responseWriter{enc: enc, id: id}
 }
 
 func (w *responseWriter) WriteResult(in any, opts ...json.Options) error {
 	if w.wrote {
 		return ErrResponseWritten
 	}
-	if w.req.ID.IsZero() {
+	if w.id.IsZero() {
 		w.wrote = true
 		return nil
 	}
@@ -39,14 +39,14 @@ func (w *responseWriter) WriteResult(in any, opts ...json.Options) error {
 	if err != nil {
 		return err
 	}
-	return w.writeEnvelope(&Response{Result: b})
+	return w.writeResponse(Response{Result: b})
 }
 
 func (w *responseWriter) WriteError(code int, message string, data any, opts ...json.Options) error {
 	if w.wrote {
 		return ErrResponseWritten
 	}
-	if w.req.ID.IsZero() {
+	if w.id.IsZero() {
 		w.wrote = true
 		return nil
 	}
@@ -58,12 +58,12 @@ func (w *responseWriter) WriteError(code int, message string, data any, opts ...
 		}
 		e.Data = b
 	}
-	return w.writeEnvelope(&Response{Error: e})
+	return w.writeResponse(Response{Error: e})
 }
 
-func (w *responseWriter) writeEnvelope(resp *Response) error {
+func (w *responseWriter) writeResponse(resp Response) error {
 	resp.JSONRPC = VERSION
-	resp.ID = w.req.ID
+	resp.ID = w.id
 
 	b, err := json.Marshal(resp)
 	if err != nil {
