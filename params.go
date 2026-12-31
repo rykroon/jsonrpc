@@ -27,7 +27,14 @@ func NewParams(in any, opts ...jsontext.Options) (Params, error) {
 	return paramsFromValue(jsontext.Value(b))
 }
 
-func (p *Params) DecodeInto(out any, opts ...jsontext.Options) error {
+func (p Params) IsZero() bool {
+	return len(p.value) == 0
+}
+
+func (p Params) DecodeInto(out any, opts ...jsontext.Options) error {
+	if p.IsZero() {
+		return nil
+	}
 	return json.Unmarshal(p.value, out, opts...)
 }
 
@@ -36,5 +43,10 @@ func (p Params) MarshalJSONTo(enc *jsontext.Encoder) error {
 }
 
 func (p *Params) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	return nil
+	v, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	*p, err = paramsFromValue(v.Clone())
+	return err
 }
