@@ -4,10 +4,28 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"io"
 )
 
 type Server struct {
 	Handler Handler
+}
+
+func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
+	dec := jsontext.NewDecoder(r)
+	enc := jsontext.NewEncoder(w)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := s.serveMessage(ctx, dec, enc)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
 }
 
 func (s *Server) serveMessage(ctx context.Context, dec *jsontext.Decoder, enc *jsontext.Encoder) error {
