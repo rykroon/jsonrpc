@@ -2,6 +2,7 @@ package jsonrpc
 
 import (
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 )
@@ -15,7 +16,7 @@ type Request struct {
 	ID      ID     `json:"id,omitzero"`
 }
 
-func NewRequest(method string, params any, id ID, opts ...jsontext.Options) (*Request, error) {
+func NewRequest(method string, params any, id ID, opts ...json.Options) (*Request, error) {
 	var p Params
 	var err error
 	if params != nil {
@@ -25,6 +26,14 @@ func NewRequest(method string, params any, id ID, opts ...jsontext.Options) (*Re
 		}
 	}
 	return &Request{JSONRPC: VERSION, Method: method, Params: p, ID: id}, nil
+}
+
+type requestReader struct {
+	dec *jsontext.Decoder
+}
+
+func (r *requestReader) ReadRequest() (*Request, error) {
+	return nil, nil
 }
 
 func ReadRequests(reader io.Reader) ([]*Request, error) {

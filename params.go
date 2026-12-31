@@ -19,7 +19,7 @@ func paramsFromValue(v jsontext.Value) (Params, error) {
 	}
 }
 
-func NewParams(in any, opts ...jsontext.Options) (Params, error) {
+func NewParams(in any, opts ...json.Options) (Params, error) {
 	b, err := json.Marshal(in, opts...)
 	if err != nil {
 		return Params{}, err
@@ -31,7 +31,7 @@ func (p Params) IsZero() bool {
 	return len(p.value) == 0
 }
 
-func (p Params) DecodeInto(out any, opts ...jsontext.Options) error {
+func (p Params) DecodeInto(out any, opts ...json.Options) error {
 	if p.IsZero() {
 		return nil
 	}
