@@ -2,18 +2,15 @@ package jsonrpc
 
 import "encoding/json/jsontext"
 
-// similar to http.RoundTripper
 type RoundTripper interface {
 	RoundTrip(*Request) (*Response, error)
-	BatchedRoundTrip([]*Request) ([]*Response, error)
 }
 
 type Client struct {
 	Transport RoundTripper
 }
 
-// similar to http.Client.Do()
-func (c *Client) Send(req *Request) (*Response, error) {
+func (c *Client) Do(req *Request) (*Response, error) {
 	// make sure request is valid?
 	return c.Transport.RoundTrip(req)
 }
@@ -23,13 +20,14 @@ func (c *Client) Call(method string, params any, id ID, opts ...jsontext.Options
 	if err != nil {
 		return nil, err
 	}
-	return c.Send(req)
+	return c.Do(req)
 }
 
-func (c *Client) Notify(method string, params any, opts ...jsontext.Options) (*Response, error) {
-	req, err := NewRequest(method, params, nil, opts...)
+func (c *Client) Notify(method string, params any, opts ...jsontext.Options) error {
+	req, err := NewRequest(method, params, ID{}, opts...)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return c.Send(req)
+	_, err = c.Do(req)
+	return err
 }
