@@ -1,40 +1,31 @@
 package jsonrpc
 
-import "encoding/json/jsontext"
+import (
+	"encoding/json/jsontext"
+	"strconv"
+)
 
-type ID interface {
-	closedInterface()
-	MarshalJSONTo(*jsontext.Encoder) error
+type ID struct {
+	id string
 }
 
-type tokenID struct {
-	token jsontext.Token
+func (i ID) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return enc.WriteValue([]byte(i.id))
 }
 
-func (id *tokenID) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return enc.WriteToken(id.token)
+func (i ID) IsZero() bool {
+	return i.id == ""
 }
-
-func (id *tokenID) closedInterface() {}
 
 func StringID(id string) ID {
-	return &tokenID{jsontext.String(id)}
+	b, _ := jsontext.AppendQuote(nil, []byte(id))
+	return ID{string(b)}
 }
 
-func IntID(id int64) ID {
-	return &tokenID{jsontext.Int(id)}
+func IntID(id int) ID {
+	return ID{strconv.Itoa(id)}
 }
 
-func UintID(id uint64) ID {
-	return &tokenID{jsontext.Uint(id)}
+func nullID() ID {
+	return ID{"null"}
 }
-
-type valueID struct {
-	value jsontext.Value
-}
-
-func (id *valueID) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return enc.WriteValue(id.value)
-}
-
-func (id *valueID) closedInterface() {}
