@@ -1,6 +1,7 @@
 package jsonrpc
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -9,6 +10,7 @@ import (
 const VERSION = "2.0"
 
 type Request struct {
+	ctx     context.Context
 	JSONRPC string `json:"jsonrpc"`
 	Method  string `json:"method"`
 	Params  Params `json:"params,omitzero"`
@@ -16,15 +18,28 @@ type Request struct {
 }
 
 func NewRequest(method string, params any, id ID, opts ...json.Options) (*Request, error) {
-	var p Params
-	var err error
-	if params != nil {
-		p, err = NewParams(params, opts...)
-		if err != nil {
-			return nil, err
-		}
+	p, err := NewParams(params, opts...)
+	if err != nil {
+		return nil, err
 	}
 	return &Request{JSONRPC: VERSION, Method: method, Params: p, ID: id}, nil
+}
+
+func (r *Request) IsNotification() bool {
+	return r.ID.IsZero()
+}
+
+func (r *Request) Context() context.Context {
+	if r.ctx == nil {
+		return context.Background()
+	}
+	return r.ctx
+}
+
+func (r *Request) WithContext(ctx context.Context) *Request {
+	r2 := *r
+	r2.ctx = ctx
+	return &r2
 }
 
 func readMessage(dec *jsontext.Decoder) (elems []jsontext.Value, batch bool, err error) {
