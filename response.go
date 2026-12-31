@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"io"
 )
 
 type ResponseWriter interface {
@@ -18,15 +17,15 @@ type responseWriter struct {
 	wrote bool
 }
 
-func NewResponseWriter(w io.Writer, opts ...jsontext.Options) ResponseWriter {
-	// write version?
-	// Should probably be associated with a Request
-	return &responseWriter{enc: jsontext.NewEncoder(w, opts...)}
+var ErrResponseWritten = errors.New("jsonrpc: response already written")
+
+func newResponseWriter(enc *jsontext.Encoder, req *Request) *responseWriter {
+	return &responseWriter{enc: enc, req: req}
 }
 
 func (w *responseWriter) WriteResult(in any, opts ...jsontext.Options) error {
 	if w.wrote {
-		return errors.New("ErrResponseWritten")
+		return ErrResponseWritten
 	}
 	if w.req.ID.IsZero() {
 		w.wrote = true
@@ -43,7 +42,7 @@ func (w *responseWriter) WriteResult(in any, opts ...jsontext.Options) error {
 
 func (w *responseWriter) WriteError(code int, message string, data any, opts ...json.Options) error {
 	if w.wrote {
-		return errors.New("ErrResponseWritten")
+		return ErrResponseWritten
 	}
 	if w.req.ID.IsZero() {
 		w.wrote = true
@@ -58,7 +57,6 @@ func (w *responseWriter) WriteError(code int, message string, data any, opts ...
 		e.Data = b
 	}
 	return w.writeEnvelope(respEnvelope{Error: e})
-
 }
 
 type respEnvelope struct {
@@ -84,6 +82,13 @@ func (w *responseWriter) writeEnvelope(env respEnvelope) error {
 	}
 	w.wrote = true
 	return w.enc.WriteValue(b)
+}
+
+func (w *responseWriter) finish() error {
+	if w.wrote {
+		return nil
+	}
+	return w.WriteError(CodeInternalError, "Internal error", nil)
 }
 
 type Response struct {
