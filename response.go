@@ -3,12 +3,18 @@ package jsonrpc
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 )
 
+type Response struct {
+	JSONRPC string         `json:"jsonrpc"`
+	Result  jsontext.Value `json:"result,omitzero"`
+	Error   *Error         `json:"error,omitzero"`
+	ID      ID             `json:"id"`
+}
+
 type ResponseWriter interface {
-	WriteResult(any, ...jsontext.Options) error
-	WriteError(int, string, any, ...jsontext.Options) error
+	WriteResult(any, ...json.Options) error
+	WriteError(int, string, any, ...json.Options) error
 }
 
 type responseWriter struct {
@@ -17,13 +23,11 @@ type responseWriter struct {
 	wrote bool
 }
 
-var ErrResponseWritten = errors.New("jsonrpc: response already written")
-
 func newResponseWriter(enc *jsontext.Encoder, req *Request) *responseWriter {
 	return &responseWriter{enc: enc, req: req}
 }
 
-func (w *responseWriter) WriteResult(in any, opts ...jsontext.Options) error {
+func (w *responseWriter) WriteResult(in any, opts ...json.Options) error {
 	if w.wrote {
 		return ErrResponseWritten
 	}
@@ -35,9 +39,7 @@ func (w *responseWriter) WriteResult(in any, opts ...jsontext.Options) error {
 	if err != nil {
 		return err
 	}
-	return w.writeEnvelope(respEnvelope{
-		Result: b,
-	})
+	return w.writeEnvelope(&Response{Result: b})
 }
 
 func (w *responseWriter) WriteError(code int, message string, data any, opts ...json.Options) error {
@@ -48,7 +50,7 @@ func (w *responseWriter) WriteError(code int, message string, data any, opts ...
 		w.wrote = true
 		return nil
 	}
-	e := &rpcError{Code: code, Message: message}
+	e := &Error{Code: code, Message: message}
 	if data != nil {
 		b, err := json.Marshal(data, opts...)
 		if err != nil {
@@ -56,27 +58,14 @@ func (w *responseWriter) WriteError(code int, message string, data any, opts ...
 		}
 		e.Data = b
 	}
-	return w.writeEnvelope(respEnvelope{Error: e})
+	return w.writeEnvelope(&Response{Error: e})
 }
 
-type respEnvelope struct {
-	JSONRPC string         `json:"jsonrpc"`
-	Result  jsontext.Value `json:"result,omitzero"`
-	Error   *rpcError      `json:"error,omitzero"`
-	ID      ID             `json:"id"`
-}
+func (w *responseWriter) writeEnvelope(resp *Response) error {
+	resp.JSONRPC = VERSION
+	resp.ID = w.req.ID
 
-type rpcError struct {
-	Code    int            `json:"code"`
-	Message string         `json:"message"`
-	Data    jsontext.Value `json:"data,omitzero"`
-}
-
-func (w *responseWriter) writeEnvelope(env respEnvelope) error {
-	env.JSONRPC = VERSION
-	env.ID = w.req.ID
-
-	b, err := json.Marshal(env)
+	b, err := json.Marshal(resp)
 	if err != nil {
 		return err
 	}
@@ -89,11 +78,4 @@ func (w *responseWriter) finish() error {
 		return nil
 	}
 	return w.WriteError(CodeInternalError, "Internal error", nil)
-}
-
-type Response struct {
-	JSONRPC string
-	ID      jsontext.Value
-	Result  jsontext.Value
-	Error   jsontext.Value // ??
 }
