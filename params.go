@@ -20,6 +20,9 @@ func paramsFromValue(v jsontext.Value) (Params, error) {
 }
 
 func NewParams(in any, opts ...json.Options) (Params, error) {
+	if in == nil {
+		return Params{}, nil
+	}
 	b, err := json.Marshal(in, opts...)
 	if err != nil {
 		return Params{}, err
