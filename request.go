@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"io"
 )
 
 const VERSION = "2.0"
@@ -28,35 +27,32 @@ func NewRequest(method string, params any, id ID, opts ...json.Options) (*Reques
 	return &Request{JSONRPC: VERSION, Method: method, Params: p, ID: id}, nil
 }
 
-type requestReader struct {
-	dec *jsontext.Decoder
-}
-
-func (r *requestReader) ReadRequest() (*Request, error) {
-	return nil, nil
-}
-
-func ReadRequests(reader io.Reader) ([]*Request, error) {
-	dec := jsontext.NewDecoder(reader)
-	switch dec.PeekKind() {
-	case jsontext.KindBeginObject:
-		req, err := readRequest(dec)
-		if err != nil {
-			return nil, err
-		}
-		return append(make([]*Request, 1), req), nil
-
-	case jsontext.KindBeginArray:
-		return readBatchedRequests(dec)
-	default:
-		return nil, errors.New("not a valid jsonrpc message")
+func readMessage(dec *jsontext.Decoder) (elems []jsontext.Value, batch bool, err error) {
+	v, err := dec.ReadValue()
+	if err != nil {
+		return nil, false, err
 	}
+	if v.Kind() == jsontext.KindBeginArray {
+		if err := json.Unmarshal(v, &elems); err != nil {
+			return nil, false, err
+		}
+		if len(elems) > 0 {
+			return elems, true, nil
+		}
+	}
+	return []jsontext.Value{v}, false, nil
 }
 
-func readRequest(dec *jsontext.Decoder) (*Request, error) {
-	return nil, nil
-}
-
-func readBatchedRequests(dec *jsontext.Decoder) ([]*Request, error) {
-	return nil, nil
+func parseRequest(v jsontext.Value) (*Request, error) {
+	req := &Request{}
+	if err := json.Unmarshal(v, req); err != nil {
+		return nil, err
+	}
+	if req.JSONRPC != VERSION {
+		return nil, errors.New("invalid jsonrpc version")
+	}
+	if req.Method == "" {
+		return nil, errors.New("missing method")
+	}
+	return req, nil
 }
