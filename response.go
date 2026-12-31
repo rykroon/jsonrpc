@@ -20,11 +20,12 @@ type ResponseWriter interface {
 type responseWriter struct {
 	enc   *jsontext.Encoder
 	id    ID
+	batch bool
 	wrote bool
 }
 
-func newResponseWriter(enc *jsontext.Encoder, id ID) *responseWriter {
-	return &responseWriter{enc: enc, id: id}
+func newResponseWriter(enc *jsontext.Encoder, id ID, batch bool) *responseWriter {
+	return &responseWriter{enc: enc, id: id, batch: batch}
 }
 
 func (w *responseWriter) WriteResult(in any, opts ...json.Options) error {
@@ -70,6 +71,11 @@ func (w *responseWriter) writeResponse(resp Response) error {
 		return err
 	}
 	w.wrote = true
+	if w.batch && w.enc.StackDepth() == 0 {
+		if err := w.enc.WriteToken(jsontext.BeginArray); err != nil {
+			return err
+		}
+	}
 	return w.enc.WriteValue(b)
 }
 
