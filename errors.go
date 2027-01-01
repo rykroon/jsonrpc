@@ -7,6 +7,7 @@ import (
 )
 
 var ErrResponseWritten = errors.New("jsonrpc: response already written")
+var ErrInvalidResponse = errors.New("jsonrpc: invalid response")
 
 const (
 	CodeParseError     = -32700
